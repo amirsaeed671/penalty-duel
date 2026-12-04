@@ -12,11 +12,12 @@ and shipped to Android and iOS with Capacitor.
 
 | Role | Controls |
 | --- | --- |
-| **Shooter** | Touch the ball (the anchor), **pull back like a slingshot** and release. Pull sideways to aim, further for more power. The harder you hit it, the faster it flies, and the higher it rises. Overdo it and it sails over the bar. 10 second shot clock. |
-| **Keeper** | Drag anywhere to move the keeper left/right, drag **up** to jump. Moving fast sideways makes the keeper dive, which gives extra reach. On desktop: arrow keys / WASD + space. |
+| **Shooter** | Touch the ball (the anchor) and **pull back like a slingshot**. Pull sideways to aim left/right and further down to aim higher; a reticle on the goal shows the target. While you hold, a **power meter swings up and down**: release at the right moment. Harder shots are faster but can stray further (the reticle grows). 10-second shot clock. |
+| **Keeper** | Hold **◀ / ▶** to shuffle along the line. Hit **LOCK IN** to commit a dive in the direction you're holding (hold **▲ HIGH** for a high dive, or nothing to spring straight up). One dive per shot, and the shooter can see an early dive. Keyboard: arrows + space. |
 
 - 5 kicks each, alternating. The match ends early once one side can't catch up.
 - Level after 5? Sudden death: rounds continue until one player scores and the other doesn't.
+- Social sharing: Open Graph / Twitter card with a preview image, and invite links (`?room=CODE`) that open the join screen with the code filled in.
 - HUD: live score, kick-by-kick history, round / sudden-death indicator, shot clock, power meter
   and speed (km/h), P2P ping, emotes.
 - Profile with XP, levels, ranks, win streaks and career stats (stored on the device).

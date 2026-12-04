@@ -1,7 +1,7 @@
 import { useEffect, useReducer, useState } from 'react'
 import type { Engine } from '../game/engine'
 import { REGULATION_KICKS, goalsOf, isSuddenDeath, kicksOf, roundOf, type MatchState } from '../game/match'
-import { SHOT_CLOCK_MS, powerOf, computeShot } from '../game/physics'
+import { SHOT_CLOCK_MS, aimFromPull, computeShot, powerAt } from '../game/physics'
 import type { Banner, Phase } from './Game'
 import { COLORS } from './Game'
 import { isMuted, setMuted, sfx } from '../lib/sound'
@@ -23,6 +23,8 @@ interface Props {
   emotes: { id: number; e: string; mine: boolean }[]
   onEmote(e: string): void
   onExit(): void
+  onKeeperKey(key: 'left' | 'right' | 'up', down: boolean): void
+  onLock(): void
 }
 
 const EMOTES = ['🔥', '😂', '😤', '👏']
@@ -90,19 +92,17 @@ export function Hud(p: Props) {
       <div className="flex-1" />
 
       {/* Bottom HUD */}
-      <div className="mx-3 mb-3 flex items-end justify-between">
-        <div className="flex flex-col gap-2">
-          {EMOTES.map((e) => (
-            <button
-              key={e}
-              className="pointer-events-auto grid size-10 place-items-center rounded-full border border-white/10 bg-slate-900/70 text-lg active:scale-90"
-              onClick={() => p.onEmote(e)}
-            >
-              {e}
-            </button>
-          ))}
-        </div>
-        {p.role === 'shooter' ? <PowerMeter engine={p.engine} lastSpeed={p.lastSpeed} /> : <KeeperHint role={p.role} lastSpeed={p.lastSpeed} />}
+      <div className="relative mx-3 mb-3">
+        <EmotePicker onEmote={p.onEmote} />
+        {p.role === 'shooter' ? (
+          <div className="flex justify-end">
+            <PowerMeter engine={p.engine} lastSpeed={p.lastSpeed} />
+          </div>
+        ) : p.role === 'keeper' ? (
+          <KeeperPad engine={p.engine} active={p.phase === 'aim' || p.phase === 'flight'} lastSpeed={p.lastSpeed} onKey={p.onKeeperKey} onLock={p.onLock} />
+        ) : (
+          <div className="h-10" />
+        )}
       </div>
 
       {/* Emotes floating */}
@@ -212,7 +212,7 @@ function ShotClock({ engine, phase, role }: { engine: Engine; phase: Phase; role
   const pct = left / SHOT_CLOCK_MS
   const urgent = left < 3000 && phase === 'aim'
   return (
-    <div className="mx-auto w-full max-w-40">
+    <div className="mx-auto w-full max-w-40 rounded-full bg-slate-900/80 px-3 py-1">
       <div className="mb-1 flex justify-between text-[9px] font-bold tracking-widest text-slate-300">
         <span>{role === 'shooter' ? 'SHOT CLOCK' : 'AIMING…'}</span>
         <span className={urgent ? 'text-rose-300' : ''}>{phase === 'aim' ? (left / 1000).toFixed(1) + 's' : 'GO!'}</span>
@@ -227,9 +227,11 @@ function ShotClock({ engine, phase, role }: { engine: Engine; phase: Phase; role
 function PowerMeter({ engine, lastSpeed }: { engine: Engine; lastSpeed: number | null }) {
   useFrame()
   const pull = engine.pull
-  const power = pull ? powerOf(pull) : 0
-  const speed = pull && pull.dy > 8 ? computeShot(pull).speedKmh : lastSpeed
-  const color = power < 0.6 ? 'bg-emerald-400' : power < 0.86 ? 'bg-amber-300' : 'bg-rose-400'
+  const power = pull ? powerAt(performance.now() - engine.chargeStart) : 0
+  const aim = pull ? aimFromPull(pull.dx, pull.dy) : null
+  const speed = pull ? computeShot({ x: 0, h: 0, p: power }).speedKmh : lastSpeed
+  const color = power < 0.6 ? 'bg-emerald-400' : power < 0.85 ? 'bg-amber-300' : 'bg-rose-400'
+  const label = !pull ? 'HOLD TO CHARGE' : !aim?.valid ? 'PULL DOWN TO AIM' : power > 0.85 ? 'ROCKET — LESS ACCURATE' : power > 0.6 ? 'DRIVEN' : 'PLACED'
   return (
     <div className="flex items-end gap-2">
       <div className="text-right">
@@ -238,29 +240,104 @@ function PowerMeter({ engine, lastSpeed }: { engine: Engine; lastSpeed: number |
           {speed ?? '--'}
           <span className="ml-0.5 text-[10px] text-slate-400">KM/H</span>
         </div>
-        <div className="mt-1 text-[9px] font-bold tracking-widest text-slate-400">{power > 0.86 ? 'TOO HARD — OVER!' : power > 0.75 ? 'RISKY' : power > 0 ? 'POWER' : ''}</div>
+        <div className="mt-1 text-[9px] font-bold tracking-widest text-slate-400">{label}</div>
+        <div className="mt-0.5 text-[9px] text-slate-500">release at the right moment</div>
       </div>
       <div className="relative h-32 w-4 overflow-hidden rounded-full border border-white/15 bg-slate-900/70">
-        <div className="absolute inset-x-0 top-0 border-b border-dashed border-rose-300/70 bg-rose-500/15" style={{ height: '13%' }} />
+        <div className="absolute inset-x-0 top-0 border-b border-dashed border-rose-300/60 bg-rose-500/10" style={{ height: '15%' }} />
         <div className={`absolute inset-x-0 bottom-0 rounded-full ${color}`} style={{ height: `${power * 100}%` }} />
       </div>
     </div>
   )
 }
 
-function KeeperHint({ role, lastSpeed }: { role: string; lastSpeed: number | null }) {
-  if (role !== 'keeper') return <div />
+function HoldButton(props: { label: React.ReactNode; onChange(down: boolean): void; disabled?: boolean; className?: string }) {
+  const [down, setDown] = useState(false)
+  const set = (v: boolean) => {
+    if (v === down) return
+    setDown(v)
+    props.onChange(v)
+  }
   return (
-    <div className="max-w-[60%] rounded-xl bg-slate-900/70 px-3 py-2 text-right text-[10px] font-semibold leading-snug text-slate-300">
-      {lastSpeed ? (
-        <span className="font-display text-lg text-amber-300">{lastSpeed} KM/H</span>
-      ) : (
-        <>
-          <span className="text-cyan-300">DRAG</span> left/right to move
-          <br />
-          drag <span className="text-cyan-300">UP</span> to jump
-        </>
-      )}
+    <button
+      className={`pointer-events-auto grid touch-none place-items-center rounded-2xl border-b-4 font-display text-xl transition select-none ${
+        down ? 'translate-y-0.5 border-b-2 border-cyan-700 bg-cyan-300 text-slate-950' : 'border-slate-950 bg-slate-800/90 text-white'
+      } ${props.disabled ? 'opacity-40' : ''} ${props.className ?? ''}`}
+      onPointerDown={(e) => {
+        ;(e.target as Element).setPointerCapture?.(e.pointerId)
+        set(true)
+      }}
+      onPointerUp={() => set(false)}
+      onPointerCancel={() => set(false)}
+      onLostPointerCapture={() => set(false)}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      {props.label}
+    </button>
+  )
+}
+
+function KeeperPad(props: {
+  engine: Engine
+  active: boolean
+  lastSpeed: number | null
+  onKey(key: 'left' | 'right' | 'up', down: boolean): void
+  onLock(): void
+}) {
+  useFrame()
+  const { engine } = props
+  const k = engine.keeper
+  const input = engine.keeperInput
+  const locked = k.dive !== null
+  const dir = input.left && !input.right ? 'LEFT' : input.right && !input.left ? 'RIGHT' : null
+  const preview = dir ? `DIVE ${dir}${input.up ? ' · HIGH' : ' · LOW'}` : 'JUMP UP'
+  return (
+    <div className="flex items-end justify-between gap-3 pl-12">
+      <div className="flex items-end gap-2">
+        <HoldButton label="◀" className="h-16 w-16" disabled={locked} onChange={(d) => props.onKey('left', d)} />
+        <HoldButton label={<span className="text-sm leading-none">▲<br />HIGH</span>} className="h-14 w-14" disabled={locked} onChange={(d) => props.onKey('up', d)} />
+        <HoldButton label="▶" className="h-16 w-16" disabled={locked} onChange={(d) => props.onKey('right', d)} />
+      </div>
+      <button
+        className={`pointer-events-auto flex h-20 w-28 touch-none flex-col items-center justify-center rounded-2xl border-b-4 select-none ${
+          locked ? 'border-slate-900 bg-slate-700 text-slate-300' : 'border-amber-700 bg-gradient-to-b from-amber-300 to-amber-500 text-slate-950 active:translate-y-0.5 active:border-b-2'
+        } ${props.active ? '' : 'opacity-50'}`}
+        onPointerDown={(e) => {
+          e.preventDefault()
+          props.onLock()
+        }}
+      >
+        <span className="font-display text-lg leading-none">{locked ? 'LOCKED' : 'LOCK IN'}</span>
+        <span className="mt-1 text-[9px] font-black tracking-wider">{locked ? (props.lastSpeed ? `${props.lastSpeed} KM/H` : 'COMMITTED') : preview}</span>
+      </button>
+    </div>
+  )
+}
+
+function EmotePicker({ onEmote }: { onEmote(e: string): void }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="absolute bottom-0 left-0 z-10 flex flex-col-reverse items-center gap-2">
+      <button
+        className="pointer-events-auto grid size-10 place-items-center rounded-full border border-white/10 bg-slate-900/80 text-lg active:scale-90"
+        onClick={() => setOpen((o) => !o)}
+        aria-label="Emotes"
+      >
+        {open ? '✕' : '😀'}
+      </button>
+      {open &&
+        EMOTES.map((e) => (
+          <button
+            key={e}
+            className="emote-pop-in pointer-events-auto grid size-10 place-items-center rounded-full border border-white/10 bg-slate-900/80 text-lg active:scale-90"
+            onClick={() => {
+              onEmote(e)
+              setOpen(false)
+            }}
+          >
+            {e}
+          </button>
+        ))}
     </div>
   )
 }

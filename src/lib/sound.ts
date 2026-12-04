@@ -76,6 +76,10 @@ export const sfx = {
     tone(1800, 0.5, 'sine', 0.15, 1700)
     tone(2700, 0.4, 'sine', 0.08)
   },
+  dive: () => {
+    noise(0.25, 0.12, 400)
+    tone(180, 0.2, 'sine', 0.2, 90)
+  },
   tick: () => tone(1000, 0.05, 'square', 0.05),
   win: () => [523, 659, 784, 1046, 1318].forEach((f, i) => tone(f, 0.3, 'triangle', 0.16, undefined, i * 0.12)),
   lose: () => [392, 349, 311, 262].forEach((f, i) => tone(f, 0.35, 'triangle', 0.14, undefined, i * 0.16)),

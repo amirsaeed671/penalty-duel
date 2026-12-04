@@ -8,15 +8,17 @@ import {
   GOAL_LEFT,
   GOAL_RIGHT,
   GROUND_Y,
-  KEEPER_SPEED_X,
   MAX_DRAG,
   POST_W,
   VIEW_H,
   VIEW_W,
+  aimFromPull,
   ballAt,
   computeShot,
-  powerOf,
+  powerAt,
+  spreadFor,
   type KeeperPos,
+  type Shot,
 } from '../game/physics'
 
 interface Props {
@@ -32,6 +34,7 @@ interface Props {
 const TOP = GROUND_Y - GOAL_HEIGHT
 /** extra stadium above the logical playfield, room for the HUD */
 const SKY = 50
+const AD_Y = TOP - 34
 
 export function Pitch(props: Props) {
   const { engine: e, keeperColor } = props
@@ -62,7 +65,7 @@ export function Pitch(props: Props) {
   const now = performance.now()
   const ball = ballState(e, now)
   const pull = e.pull
-  const power = pull ? powerOf(pull) : 0
+  const power = pull ? powerAt(now - e.chargeStart) : 0
 
   return (
     <svg
@@ -98,17 +101,25 @@ export function Pitch(props: Props) {
           <circle cx="4" cy="4" r="2.6" fill="#334155" />
           <circle cx="11" cy="9" r="2.6" fill="#1e293b" />
         </pattern>
-        <radialGradient id="ballShade" cx="0.35" cy="0.3" r="0.8">
-          <stop offset="0" stopColor="#ffffff" />
-          <stop offset="1" stopColor="#cbd5e1" />
+        <radialGradient id="ballShade" cx="0.36" cy="0.32" r="0.75">
+          <stop offset="0" stopColor="#ffffff" stopOpacity="0" />
+          <stop offset="0.55" stopColor="#64748b" stopOpacity="0.12" />
+          <stop offset="1" stopColor="#0f172a" stopOpacity="0.62" />
         </radialGradient>
+        <radialGradient id="ballBase" cx="0.4" cy="0.35" r="0.7">
+          <stop offset="0" stopColor="#ffffff" />
+          <stop offset="1" stopColor="#e2e8f0" />
+        </radialGradient>
+        <clipPath id="ballClip">
+          <circle r="10" />
+        </clipPath>
       </defs>
 
       {/* Stadium */}
       <rect y={-SKY} width={VIEW_W} height={VIEW_H + SKY} fill="url(#sky)" />
-      <rect y={-SKY + 20} width={VIEW_W} height={112 + SKY - 20} fill="url(#crowd)" opacity="0.9" />
-      <rect y="138" width={VIEW_W} height="90" fill="#0b2a1c" />
-      <rect y="138" width={VIEW_W} height="90" fill="url(#crowd)" opacity="0.35" />
+      <rect y={-SKY + 20} width={VIEW_W} height={AD_Y + SKY - 20} fill="url(#crowd)" opacity="0.9" />
+      <rect y={AD_Y + 24} width={VIEW_W} height={222 - AD_Y - 24} fill="#0b2a1c" />
+      <rect y={AD_Y + 24} width={VIEW_W} height={222 - AD_Y - 24} fill="url(#crowd)" opacity="0.35" />
       <Crowd now={now} />
       <ellipse cx="40" cy={-SKY} rx="160" ry="140" fill="url(#light)" />
       <ellipse cx="320" cy={-SKY} rx="160" ry="140" fill="url(#light)" />
@@ -121,10 +132,10 @@ export function Pitch(props: Props) {
 
       {/* Ad boards (branding) */}
       <g>
-        <rect x="-5" y="112" width={VIEW_W + 10} height="26" fill="#0f172a" />
-        <rect x="-5" y="112" width={VIEW_W + 10} height="2" fill="#22d3ee" />
-        <rect x="-5" y="136" width={VIEW_W + 10} height="2" fill="#22d3ee" />
-        <text x={-((now / 30) % 241.8)} y="130" fill="#e2e8f0" fontFamily="Bungee" fontSize="12" letterSpacing="1">
+        <rect x="-5" y={AD_Y} width={VIEW_W + 10} height="24" fill="#0f172a" />
+        <rect x="-5" y={AD_Y} width={VIEW_W + 10} height="2" fill="#22d3ee" />
+        <rect x="-5" y={AD_Y + 22} width={VIEW_W + 10} height="2" fill="#22d3ee" />
+        <text x={-((now / 30) % 241.8)} y={AD_Y + 17} fill="#e2e8f0" fontFamily="Bungee" fontSize="12" letterSpacing="1">
           {'PENALTY DUEL ⚽ BY AMIR ALI ⚽ PENALTY DUEL ⚽ BY AMIR ALI ⚽ PENALTY DUEL ⚽ BY AMIR ALI ⚽'}
         </text>
       </g>
@@ -175,7 +186,7 @@ export function Pitch(props: Props) {
         <g pointerEvents="none">
           <circle cx={BALL_START.x} cy={BALL_START.y} r={30 + 6 * Math.sin(now / 200)} fill="none" stroke="#fde047" strokeWidth="2.5" strokeDasharray="6 6" opacity="0.9" />
           <text x={BALL_START.x} y={BALL_START.y - 44} textAnchor="middle" fill="#fde047" fontFamily="Bungee" fontSize="12">
-            PULL BACK &amp; RELEASE
+            PULL BACK TO AIM
           </text>
         </g>
       )}
@@ -192,13 +203,16 @@ interface BallDraw {
   spin: number
   opacity: number
   behind: boolean
+  trail?: number
+  t?: number
+  shot?: Shot
 }
 
 function ballState(e: Engine, now: number): BallDraw | null {
   if (!e.shot) {
     // resting on the spot; nudge it towards the finger while pulling
     const p = e.pull
-    const k = p ? Math.min(1, powerOf(p)) : 0
+    const k = p ? Math.min(1, Math.hypot(p.dx, p.dy) / MAX_DRAG) : 0
     const dx = p ? (-p.dx / Math.max(1, Math.hypot(p.dx, p.dy))) * 10 * k : 0
     const dy = p ? (p.dy / Math.max(1, Math.hypot(p.dx, p.dy))) * 10 * k : 0
     return { x: BALL_START.x + dx, y: BALL_START.y + dy, r: BALL_R_START, shadowX: BALL_START.x + dx, shadowY: BALL_START.y + 4 + dy, spin: 0, opacity: 1, behind: false }
@@ -208,7 +222,7 @@ function ballState(e: Engine, now: number): BallDraw | null {
   const t = elapsed / s.duration
   if (t <= 1 || !e.outcome) {
     const b = ballAt(s, Math.min(t, 1))
-    return { ...b, spin: elapsed * 0.9, opacity: 1, behind: false }
+    return { ...b, spin: elapsed * (0.6 + s.power * 0.9), opacity: 1, behind: false, trail: s.power, t: Math.min(t, 1), shot: s }
   }
   // After the goal line: play out what happened
   const end = ballAt(s, 1)
@@ -261,19 +275,56 @@ function ballState(e: Engine, now: number): BallDraw | null {
 }
 
 function Ball({ b }: { b: BallDraw }) {
+  const s = b.r / 10
+  // Speed streak behind hard shots
+  const trail: React.ReactNode[] = []
+  if (b.shot && b.t !== undefined && (b.trail ?? 0) > 0.35 && b.t < 1) {
+    for (let i = 1; i <= 4; i++) {
+      const g = ballAt(b.shot, b.t - i * 0.035)
+      trail.push(<circle key={i} cx={g.x} cy={g.y} r={g.r * (1 - i * 0.12)} fill="#fff" opacity={(0.22 - i * 0.045) * (b.trail ?? 0)} />)
+    }
+  }
   return (
     <g opacity={b.opacity} pointerEvents="none">
-      <ellipse cx={b.shadowX} cy={b.shadowY} rx={b.r * 0.9} ry={b.r * 0.3} fill="#000" opacity="0.3" />
-      <g transform={`translate(${b.x} ${b.y}) rotate(${b.spin})`}>
-        <circle r={b.r} fill="url(#ballShade)" stroke="#0f172a" strokeWidth={b.r * 0.08} />
-        <polygon
-          points={pentagon(b.r * 0.42)}
-          fill="#0f172a"
-        />
-        {[0, 72, 144, 216, 288].map((a) => (
-          <line key={a} x1="0" y1={-b.r * 0.42} x2="0" y2={-b.r * 0.95} transform={`rotate(${a})`} stroke="#0f172a" strokeWidth={b.r * 0.08} />
-        ))}
+      <ellipse cx={b.shadowX} cy={b.shadowY} rx={b.r * 0.95} ry={b.r * 0.32} fill="#000" opacity="0.32" />
+      {trail}
+      <g transform={`translate(${b.x} ${b.y}) scale(${s})`}>
+        <circle r="10" fill="url(#ballBase)" />
+        <g clipPath="url(#ballClip)">
+          <g transform={`rotate(${b.spin})`}>
+            <BallPanels />
+          </g>
+        </g>
+        <circle r="10" fill="url(#ballShade)" />
+        <ellipse cx="-3.6" cy="-4.4" rx="3.2" ry="2" fill="#fff" opacity="0.75" transform="rotate(-30 -3.6 -4.4)" />
+        <circle r="9.7" fill="none" stroke="#0f172a" strokeOpacity="0.55" strokeWidth="0.6" />
       </g>
+    </g>
+  )
+}
+
+/** Classic truncated-icosahedron look: a centre pentagon, five around it, seams between. */
+function BallPanels() {
+  const centre = pentagon(3.4)
+  const outer = [0, 72, 144, 216, 288].map((a) => {
+    const rad = ((a - 90) * Math.PI) / 180
+    const cx = Math.cos(rad) * 9.6
+    const cy = Math.sin(rad) * 9.6
+    return { a, cx, cy }
+  })
+  return (
+    <g>
+      {outer.map(({ a, cx, cy }) => (
+        <g key={a}>
+          {/* seams from centre pentagon corners to outer pentagons */}
+          <line x1="0" y1="-3.4" x2="0" y2="-6.6" transform={`rotate(${a})`} stroke="#334155" strokeWidth="0.45" />
+          <line x1="0" y1="-6.6" x2="3.3" y2="-8.2" transform={`rotate(${a + 36})`} stroke="#334155" strokeWidth="0.35" opacity="0.7" />
+          <polygon points={pentagon(3.1)} transform={`translate(${cx} ${cy}) rotate(${a + 180})`} fill="#111827" />
+        </g>
+      ))}
+      <polygon points={centre} fill="#111827" />
+      {/* subtle accent ring for branding */}
+      <circle r="5.6" fill="none" stroke="#22d3ee" strokeOpacity="0.35" strokeWidth="0.5" />
     </g>
   )
 }
@@ -287,16 +338,24 @@ function pentagon(r: number) {
     .join(' ')
 }
 
+const easeOut = (t: number) => 1 - (1 - t) * (1 - t)
+
 function Keeper({ k, color, now }: { k: KeeperPos; color: string; now: number }) {
-  const dive = Math.max(-1, Math.min(1, k.vx / KEEPER_SPEED_X))
-  const lean = dive * 55
-  const bob = k.h < 1 && Math.abs(k.vx) < 20 ? Math.sin(now / 180) * 1.2 : 0
+  const committed = k.dive !== null
+  const diving = k.dive === -1 || k.dive === 1
+  const prog = committed ? easeOut(Math.min(1, k.diveT / 170)) : 0
+  const angle = diving ? (k.dive as number) * (k.high ? 58 : 82) * prog : 0
+  const shuffling = !committed && Math.abs(k.vx) > 1
+  const bob = !committed ? Math.sin(now / (shuffling ? 70 : 180)) * (shuffling ? 1.6 : 1) : 0
   const feetY = GROUND_Y - k.h
-  const armSpread = Math.abs(dive)
+  // arms: ready stance -> straight up when committed
+  const up = committed ? prog : 0
+  const gx = 26 * (1 - up) + 8 * up
+  const gy = -60 * (1 - up) + -95 * up
   return (
     <g pointerEvents="none">
-      <ellipse cx={k.x} cy={GROUND_Y + 1} rx={18 + armSpread * 10} ry="4" fill="#000" opacity={0.35 - Math.min(0.2, k.h / 200)} />
-      <g transform={`translate(${k.x} ${feetY + bob}) rotate(${lean} 0 -40)`}>
+      <ellipse cx={k.x + (diving ? (k.dive as number) * 30 * prog : 0)} cy={GROUND_Y + 1} rx={16 + (diving ? 26 * prog : 0)} ry="4" fill="#000" opacity={0.35 - Math.min(0.2, k.h / 200)} />
+      <g transform={`translate(${k.x} ${feetY + bob}) rotate(${angle}) scale(0.86)`}>
         {/* legs */}
         <rect x="-11" y="-30" width="8" height="30" rx="3" fill="#0f172a" />
         <rect x="3" y="-30" width="8" height="30" rx="3" fill="#0f172a" />
@@ -306,12 +365,12 @@ function Keeper({ k, color, now }: { k: KeeperPos; color: string; now: number })
         <rect x="-13" y="-38" width="26" height="12" rx="3" fill="#111827" />
         {/* arms */}
         <g stroke={color} strokeWidth="7" strokeLinecap="round">
-          <line x1="-12" y1="-62" x2={-24 - armSpread * 8} y2={-80 + armSpread * 14} />
-          <line x1="12" y1="-62" x2={24 + armSpread * 8} y2={-80 + armSpread * 14} />
+          <line x1="-12" y1="-62" x2={-gx} y2={gy + 4} />
+          <line x1="12" y1="-62" x2={gx} y2={gy + 4} />
         </g>
         {/* gloves */}
-        <circle cx={-24 - armSpread * 8} cy={-82 + armSpread * 14} r="6" fill="#fde047" stroke="#0f172a" strokeWidth="1" />
-        <circle cx={24 + armSpread * 8} cy={-82 + armSpread * 14} r="6" fill="#fde047" stroke="#0f172a" strokeWidth="1" />
+        <circle cx={-gx} cy={gy} r="6.5" fill="#fde047" stroke="#0f172a" strokeWidth="1" />
+        <circle cx={gx} cy={gy} r="6.5" fill="#fde047" stroke="#0f172a" strokeWidth="1" />
         {/* body */}
         <rect x="-15" y="-66" width="30" height="32" rx="7" fill={color} />
         <rect x="-15" y="-52" width="30" height="4" fill="#000" opacity="0.2" />
@@ -333,34 +392,45 @@ function AimGuide({ pull, power }: { pull: { dx: number; dy: number }; power: nu
   const uy = pull.dy / len
   const fingerX = BALL_START.x - ux * clamped
   const fingerY = BALL_START.y + uy * clamped
-  const valid = pull.dy > 8
-  const shot = valid ? computeShot(pull) : null
-  const color = power < 0.6 ? '#4ade80' : power < 0.86 ? '#facc15' : '#f87171'
-  // dotted aim ray from the ball toward the goal
-  const dots = []
-  if (shot) {
-    for (let i = 1; i <= 7; i++) {
-      const t = (i / 8) * (0.35 + power * 0.45)
-      const b = ballAt(shot, t)
-      dots.push(<circle key={i} cx={b.x} cy={b.y} r={3.2 - i * 0.25} fill={color} opacity={1 - i * 0.1} />)
+  const aim = aimFromPull(pull.dx, pull.dy)
+  const color = power < 0.6 ? '#4ade80' : power < 0.85 ? '#facc15' : '#f87171'
+  const preview = aim.valid ? computeShot({ x: aim.x, h: aim.h, p: 0.5 }) : null
+  const onTarget = preview?.natural === 'in'
+  const rx = aim.x
+  const ry = GROUND_Y - aim.h
+  const spread = spreadFor(power) + BALL_R_GOAL
+  const dots: React.ReactNode[] = []
+  if (preview) {
+    for (let i = 1; i <= 9; i++) {
+      const b = ballAt(preview, i / 10)
+      dots.push(<circle key={i} cx={b.x} cy={b.y} r={2.6 - i * 0.12} fill="#fde047" opacity={0.85 - i * 0.07} />)
     }
   }
   return (
     <g pointerEvents="none">
       {/* rubber band from the anchor to the finger */}
-      <line x1={BALL_START.x - 14} y1={BALL_START.y} x2={fingerX} y2={fingerY} stroke="#fde047" strokeWidth="3" strokeLinecap="round" />
-      <line x1={BALL_START.x + 14} y1={BALL_START.y} x2={fingerX} y2={fingerY} stroke="#fde047" strokeWidth="3" strokeLinecap="round" />
+      <line x1={BALL_START.x - 15} y1={BALL_START.y} x2={fingerX} y2={fingerY} stroke="#fde047" strokeWidth="3" strokeLinecap="round" />
+      <line x1={BALL_START.x + 15} y1={BALL_START.y} x2={fingerX} y2={fingerY} stroke="#fde047" strokeWidth="3" strokeLinecap="round" />
       <circle cx={fingerX} cy={fingerY} r="12" fill="#fde047" fillOpacity="0.25" stroke="#fde047" strokeWidth="2.5" />
       {dots}
-      {/* power ring around the ball */}
+      {aim.valid && (
+        <g>
+          {/* target reticle: its size shows how much a shot this hard can stray */}
+          <circle cx={rx} cy={ry} r={spread} fill={onTarget ? '#4ade80' : '#f87171'} fillOpacity="0.15" stroke={onTarget ? '#4ade80' : '#f87171'} strokeWidth="2" strokeDasharray="4 3" />
+          <line x1={rx - 6} y1={ry} x2={rx + 6} y2={ry} stroke="#fff" strokeWidth="1.5" />
+          <line x1={rx} y1={ry - 6} x2={rx} y2={ry + 6} stroke="#fff" strokeWidth="1.5" />
+        </g>
+      )}
+      {/* power meter ring around the ball (swings up and down while you hold) */}
+      <circle cx={BALL_START.x} cy={BALL_START.y} r="25" fill="none" stroke="#0f172a" strokeOpacity="0.6" strokeWidth="7" />
       <circle
         cx={BALL_START.x}
         cy={BALL_START.y}
-        r="24"
+        r="25"
         fill="none"
         stroke={color}
         strokeWidth="5"
-        strokeDasharray={`${power * 150.8} 151`}
+        strokeDasharray={`${power * 157} 158`}
         transform={`rotate(-90 ${BALL_START.x} ${BALL_START.y})`}
         strokeLinecap="round"
       />

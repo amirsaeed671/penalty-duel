@@ -89,10 +89,10 @@ export function Home({ profile, onName, onCreate, onJoin, onPractice }: Props) {
             <div className="font-display text-2xl text-amber-300">How to play</div>
             <ul className="mt-3 space-y-3 text-sm text-slate-200">
               <li>
-                <b className="text-cyan-300">Shooting:</b> touch the ball, <b>pull back</b> like a slingshot and release. Pull sideways to aim, pull further for more power — but too much and it flies over the bar!
+                <b className="text-cyan-300">Shooting:</b> touch the ball and <b>pull back</b> like a slingshot. Pull sideways to aim left/right, pull further down to aim higher; a reticle shows the target. While you hold, the <b>power meter</b> swings up and down. Release at the right moment: harder shots are faster but less accurate.
               </li>
               <li>
-                <b className="text-cyan-300">Keeping:</b> drag anywhere to move your keeper left/right. Drag <b>up</b> to jump for high shots. You can't see where they aim — read it and react!
+                <b className="text-cyan-300">Keeping:</b> hold <b>◀ ▶</b> to shuffle across your line. When you read the shot, hit <b className="text-amber-300">LOCK IN</b> to dive the way you're holding (hold <b>▲ HIGH</b> for a high dive, or nothing to jump up). One dive per shot, so don't go too early! Keyboard: arrows + space.
               </li>
               <li>
                 <b className="text-cyan-300">Rules:</b> 5 kicks each, taking turns. Level after 5? <b className="text-amber-300">Sudden death</b> until someone misses.

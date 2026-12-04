@@ -2,52 +2,28 @@
   "background_color": "#05130c",
   "icons": [
     {
-      "src": "icons/icon-48.webp",
-      "type": "image/webp",
-      "sizes": "48x48",
-      "purpose": "any"
-    },
-    {
-      "src": "icons/icon-72.webp",
-      "type": "image/webp",
-      "sizes": "72x72",
-      "purpose": "any"
-    },
-    {
-      "src": "icons/icon-96.webp",
-      "type": "image/webp",
-      "sizes": "96x96",
-      "purpose": "any"
-    },
-    {
-      "src": "icons/icon-128.webp",
-      "type": "image/webp",
-      "sizes": "128x128",
-      "purpose": "any"
-    },
-    {
-      "src": "icons/icon-192.webp",
-      "type": "image/webp",
+      "src": "icon-192.png",
+      "type": "image/png",
       "sizes": "192x192",
       "purpose": "any"
     },
     {
-      "src": "icons/icon-256.webp",
-      "type": "image/webp",
-      "sizes": "256x256",
+      "src": "icon-512.png",
+      "type": "image/png",
+      "sizes": "512x512",
       "purpose": "any"
     },
     {
-      "src": "icons/icon-512.webp",
-      "type": "image/webp",
+      "src": "icon-512.png",
+      "type": "image/png",
       "sizes": "512x512",
-      "purpose": "any"
+      "purpose": "maskable"
     }
   ],
   "name": "Penalty Duel",
   "short_name": "Penalty Duel",
   "description": "Real-time 1v1 online penalty shootouts. Crafted by Amir Ali.",
-  "start_url": "./",
+  "start_url": "/",
   "display": "standalone",
   "orientation": "portrait",
   "theme_color": "#05130c"

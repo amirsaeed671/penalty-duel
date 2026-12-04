@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { Capacitor } from '@capacitor/core'
 import { CODE_LENGTH, createRoom, joinRoom, normalizeCode, type HostedRoom } from '../net/peer'
 import type { Transport } from '../net/protocol'
 import { Logo } from './Logo'
@@ -67,9 +68,11 @@ export function HostLobby({ onBack, onConnected }: Props) {
 
   const share = async () => {
     if (!room) return
-    const text = `Join my Penalty Duel! Room code: ${room.code}`
+    const base = Capacitor.isNativePlatform() ? 'https://penalty-duel-amber.vercel.app/' : `${location.origin}${location.pathname}`
+    const url = `${base}?room=${room.code}`
+    const text = `⚽ Penalty Duel: think you can beat me from the spot? Room code: ${room.code}`
     try {
-      if (navigator.share) await navigator.share({ title: 'Penalty Duel', text })
+      if (navigator.share) await navigator.share({ title: 'Penalty Duel', text, url })
       else {
         await navigator.clipboard.writeText(room.code)
         setCopied(true)

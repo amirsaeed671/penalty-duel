@@ -1,15 +1,15 @@
-import type { Outcome, ShotInput } from '../game/physics'
+import type { KeeperPos, Outcome, ShotInput } from '../game/physics'
 
-export const PROTOCOL_VERSION = 1
+export const PROTOCOL_VERSION = 2
 
 export type Msg =
   | { t: 'hello'; name: string; v: number }
   | { t: 'start'; first: 0 | 1; match: number }
   /** high frequency keeper position stream (sent on the fast, unordered channel) */
-  | { t: 'kp'; turn: number; seq: number; x: number; h: number; vx: number }
+  | { t: 'kp'; turn: number; seq: number; k: KeeperPos }
   | { t: 'shot'; turn: number; input: ShotInput; timeout?: boolean }
   /** sent by the keeper: the keeper is authoritative over whether the ball went in */
-  | { t: 'result'; turn: number; outcome: Outcome; kx: number; kh: number; kvx: number }
+  | { t: 'result'; turn: number; outcome: Outcome; k: KeeperPos }
   | { t: 'emote'; e: string }
   | { t: 'rematch' }
   | { t: 'ping'; ts: number }

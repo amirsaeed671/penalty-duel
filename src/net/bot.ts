@@ -1,7 +1,9 @@
 import {
+  GOAL_CENTER,
   KEEPER_HOME,
-  MAX_DRAG,
   computeShot,
+  lockDive,
+  spreadFor,
   resolveShot,
   stepKeeper,
   type KeeperPos,
@@ -28,7 +30,7 @@ export class BotTransport extends TransportBase implements Transport {
   private opponentKeeper: KeeperPos = { ...KEEPER_HOME }
   private seq = 0
 
-  constructor(private skill = 0.6) {
+  constructor(private skill = 0.55) {
     super()
   }
 
@@ -56,7 +58,7 @@ export class BotTransport extends TransportBase implements Transport {
         this.scheduleTurn(0, COUNTDOWN_MS)
         break
       case 'kp':
-        this.opponentKeeper = { x: msg.x, h: msg.h, vx: msg.vx }
+        this.opponentKeeper = msg.k
         break
       case 'shot':
         this.defend(msg.turn, msg.input, !!msg.timeout)
@@ -99,13 +101,13 @@ export class BotTransport extends TransportBase implements Transport {
     if (!this.match || this.match.kicks.length !== turn) return
     // Aim away from where the human keeper is standing.
     const kx = this.opponentKeeper.x
-    const side = kx > 180 ? -1 : kx < 180 ? 1 : Math.random() < 0.5 ? -1 : 1
-    const goalX = 180 + side * rand(40, 112) + rand(-14, 14)
-    const goalH = rand(14, 108)
-    const power = Math.min(1, Math.pow(Math.max(0, goalH - 8) / 125, 1 / 1.8) + rand(-0.04, 0.06))
-    const ratio = (goalX - 180) / 177
-    const dy = (power * MAX_DRAG) / Math.sqrt(1 + ratio * ratio)
-    const input: ShotInput = { dx: ratio * dy, dy }
+    const side = kx > GOAL_CENTER + 8 ? -1 : kx < GOAL_CENTER - 8 ? 1 : Math.random() < 0.5 ? -1 : 1
+    const x = GOAL_CENTER + side * rand(50, 128)
+    const h = rand(4, 118)
+    const p = rand(0.45, 0.95)
+    const spread = spreadFor(p) * Math.random()
+    const ang = rand(0, Math.PI * 2)
+    const input: ShotInput = { x: x + Math.cos(ang) * spread, h: Math.max(0, h + Math.sin(ang) * spread * 0.8), p }
     this.emit({ t: 'shot', turn, input })
   }
 
@@ -113,27 +115,33 @@ export class BotTransport extends TransportBase implements Transport {
     if (!this.match || this.match.kicks.length !== turn) return
     const shot = computeShot(input)
     if (timeout) {
-      this.reply({ t: 'result', turn, outcome: 'wide', kx: this.keeper.x, kh: 0, kvx: 0 })
+      this.reply({ t: 'result', turn, outcome: 'wide', k: this.keeper })
       this.record(turn, 'wide', 0)
       return
     }
-    // A guess of where the ball goes; worse against faster shots.
-    const err = (1 - this.skill) * 140 * (0.4 + shot.power)
-    const guess = { x: shot.targetX + rand(-err, err), h: Math.max(0, shot.targetH - 70 + rand(-20, 20)) }
-    const react = rand(170, 330) * (1.4 - this.skill)
+    // Read the shot with some error (worse against harder shots) after a human-ish reaction time.
+    const err = (1 - this.skill) * 200 * (0.5 + shot.power)
+    const guessX = shot.targetX + rand(-err, err)
+    const guessHigh = shot.targetH + rand(-25, 25) > 55
+    const react = rand(300, 500) * (1.5 - this.skill)
     let elapsed = 0
+    const none = { left: false, right: false, up: false }
     const tick = () => {
       if (this.closed) return
       elapsed += KEEPER_SEND_MS
-      const target = elapsed < react ? { x: this.keeper.x, h: 0 } : guess
-      this.keeper = stepKeeper(this.keeper, target, KEEPER_SEND_MS)
+      if (elapsed >= react && this.keeper.dive === null) {
+        const d = guessX - this.keeper.x
+        const dir = Math.abs(d) < 22 ? 0 : d < 0 ? -1 : 1
+        this.keeper = lockDive(this.keeper, { left: dir === -1, right: dir === 1, up: guessHigh })
+      }
+      this.keeper = stepKeeper(this.keeper, none, KEEPER_SEND_MS)
       if (elapsed >= shot.duration) {
         const outcome = resolveShot(shot, this.keeper)
-        this.emit({ t: 'result', turn, outcome, kx: this.keeper.x, kh: this.keeper.h, kvx: this.keeper.vx })
+        this.emit({ t: 'result', turn, outcome, k: this.keeper })
         this.record(turn, outcome, shot.speedKmh)
         return
       }
-      this.emit({ t: 'kp', turn, seq: ++this.seq, x: this.keeper.x, h: this.keeper.h, vx: this.keeper.vx })
+      this.emit({ t: 'kp', turn, seq: ++this.seq, k: this.keeper })
       this.later(KEEPER_SEND_MS, tick)
     }
     this.later(KEEPER_SEND_MS, tick)
