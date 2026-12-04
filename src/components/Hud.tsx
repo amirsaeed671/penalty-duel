@@ -23,8 +23,6 @@ interface Props {
   emotes: { id: number; e: string; mine: boolean }[]
   onEmote(e: string): void
   onExit(): void
-  onKeeperKey(key: 'left' | 'right' | 'up', down: boolean): void
-  onLock(): void
 }
 
 const EMOTES = ['🔥', '😂', '😤', '👏']
@@ -99,7 +97,7 @@ export function Hud(p: Props) {
             <PowerMeter engine={p.engine} lastSpeed={p.lastSpeed} />
           </div>
         ) : p.role === 'keeper' ? (
-          <KeeperPad engine={p.engine} active={p.phase === 'aim' || p.phase === 'flight'} lastSpeed={p.lastSpeed} onKey={p.onKeeperKey} onLock={p.onLock} />
+          <KeeperHint engine={p.engine} lastSpeed={p.lastSpeed} />
         ) : (
           <div className="h-10" />
         )}
@@ -251,65 +249,22 @@ function PowerMeter({ engine, lastSpeed }: { engine: Engine; lastSpeed: number |
   )
 }
 
-function HoldButton(props: { label: React.ReactNode; onChange(down: boolean): void; disabled?: boolean; className?: string }) {
-  const [down, setDown] = useState(false)
-  const set = (v: boolean) => {
-    if (v === down) return
-    setDown(v)
-    props.onChange(v)
-  }
-  return (
-    <button
-      className={`pointer-events-auto grid touch-none place-items-center rounded-2xl border-b-4 font-display text-xl transition select-none ${
-        down ? 'translate-y-0.5 border-b-2 border-cyan-700 bg-cyan-300 text-slate-950' : 'border-slate-950 bg-slate-800/90 text-white'
-      } ${props.disabled ? 'opacity-40' : ''} ${props.className ?? ''}`}
-      onPointerDown={(e) => {
-        ;(e.target as Element).setPointerCapture?.(e.pointerId)
-        set(true)
-      }}
-      onPointerUp={() => set(false)}
-      onPointerCancel={() => set(false)}
-      onLostPointerCapture={() => set(false)}
-      onContextMenu={(e) => e.preventDefault()}
-    >
-      {props.label}
-    </button>
-  )
-}
-
-function KeeperPad(props: {
-  engine: Engine
-  active: boolean
-  lastSpeed: number | null
-  onKey(key: 'left' | 'right' | 'up', down: boolean): void
-  onLock(): void
-}) {
+function KeeperHint({ engine, lastSpeed }: { engine: Engine; lastSpeed: number | null }) {
   useFrame()
-  const { engine } = props
-  const k = engine.keeper
-  const input = engine.keeperInput
-  const locked = k.dive !== null
-  const dir = input.left && !input.right ? 'LEFT' : input.right && !input.left ? 'RIGHT' : null
-  const preview = dir ? `DIVE ${dir}${input.up ? ' · HIGH' : ' · LOW'}` : 'JUMP UP'
+  const dived = engine.keeper.dive !== null
   return (
-    <div className="flex items-end justify-between gap-3 pl-12">
-      <div className="flex items-end gap-2">
-        <HoldButton label="◀" className="h-16 w-16" disabled={locked} onChange={(d) => props.onKey('left', d)} />
-        <HoldButton label={<span className="text-sm leading-none">▲<br />HIGH</span>} className="h-14 w-14" disabled={locked} onChange={(d) => props.onKey('up', d)} />
-        <HoldButton label="▶" className="h-16 w-16" disabled={locked} onChange={(d) => props.onKey('right', d)} />
+    <div className="flex justify-end">
+      <div className={`rounded-xl px-3 py-2 text-right text-[10px] leading-snug font-semibold ${dived ? 'bg-amber-400/90 text-slate-950' : 'bg-slate-900/75 text-slate-300'}`}>
+        {dived ? (
+          <span className="font-display text-base">{lastSpeed ? `${lastSpeed} KM/H` : 'COMMITTED!'}</span>
+        ) : (
+          <>
+            <span className="text-cyan-300">DRAG</span> to move · drag <span className="text-cyan-300">UP</span> to jump
+            <br />
+            <span className="text-amber-300">FLICK</span> sideways to dive (one per shot)
+          </>
+        )}
       </div>
-      <button
-        className={`pointer-events-auto flex h-20 w-28 touch-none flex-col items-center justify-center rounded-2xl border-b-4 select-none ${
-          locked ? 'border-slate-900 bg-slate-700 text-slate-300' : 'border-amber-700 bg-gradient-to-b from-amber-300 to-amber-500 text-slate-950 active:translate-y-0.5 active:border-b-2'
-        } ${props.active ? '' : 'opacity-50'}`}
-        onPointerDown={(e) => {
-          e.preventDefault()
-          props.onLock()
-        }}
-      >
-        <span className="font-display text-lg leading-none">{locked ? 'LOCKED' : 'LOCK IN'}</span>
-        <span className="mt-1 text-[9px] font-black tracking-wider">{locked ? (props.lastSpeed ? `${props.lastSpeed} KM/H` : 'COMMITTED') : preview}</span>
-      </button>
     </div>
   )
 }

@@ -1,13 +1,13 @@
-import { KEEPER_HOME, type KeeperInput, type KeeperPos, type Outcome, type Shot } from './physics'
+import { KEEPER_HOME, type DiveDir, type KeeperPos, type KeeperTarget, type Outcome, type Shot } from './physics'
 
 /** Mutable, per-frame state shared between the game logic and the renderer. */
 export interface Engine {
   /** keeper as drawn on screen */
   keeper: KeeperPos
-  /** buttons the local keeper is holding */
-  keeperInput: KeeperInput
-  /** a lock-in requested by the local keeper, applied on the next frame */
-  wantLock: boolean
+  /** where the local keeper's finger wants him */
+  keeperTarget: KeeperTarget
+  /** a dive requested by the local keeper (flick), applied on the next frame */
+  pendingDive: { dir: DiveDir; high: boolean } | null
   /** latest keeper position received from the network */
   remoteKeeper: KeeperPos
   remoteSeq: number
@@ -27,8 +27,8 @@ export interface Engine {
 export function createEngine(): Engine {
   return {
     keeper: { ...KEEPER_HOME },
-    keeperInput: { left: false, right: false, up: false },
-    wantLock: false,
+    keeperTarget: { x: KEEPER_HOME.x, h: 0 },
+    pendingDive: null,
     remoteKeeper: { ...KEEPER_HOME },
     remoteSeq: 0,
     remoteAt: 0,
@@ -44,8 +44,8 @@ export function createEngine(): Engine {
 
 export function resetForTurn(e: Engine, now: number) {
   e.keeper = { ...KEEPER_HOME }
-  e.keeperInput = { left: false, right: false, up: false }
-  e.wantLock = false
+  e.keeperTarget = { x: KEEPER_HOME.x, h: 0 }
+  e.pendingDive = null
   e.remoteKeeper = { ...KEEPER_HOME }
   e.remoteSeq = 0
   e.shot = null

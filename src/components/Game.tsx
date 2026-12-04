@@ -7,6 +7,8 @@ import {
   BALL_START,
   MIN_SHOT_POWER,
   aimFromPull,
+  FLICK_SPEED,
+  KEEPER_MAX_JUMP,
   lockDive,
   powerAt,
   spreadFor,
@@ -41,7 +43,6 @@ interface Props {
 }
 
 export const COLORS = { me: '#22d3ee', them: '#fb7185' }
-const NO_INPUT = { left: false, right: false, up: false }
 
 export function Game({ transport, me, myName, onExit, onMatchEnd }: Props) {
   const engine = useMemo(createEngine, [])
@@ -106,7 +107,7 @@ export function Game({ transport, me, myName, onExit, onMatchEnd }: Props) {
       phaseRef.current = 'aim'
       const iShoot = shooterForTurn(m, t) === me
       if (t === 10 && isSuddenDeath(m)) showBanner('SUDDEN DEATH', 'neutral', 'Next miss could be fatal')
-      else showBanner(iShoot ? 'YOUR SHOT' : 'SAVE IT!', 'neutral', iShoot ? 'Pull back to aim, release to shoot' : 'Move with arrows, lock in your dive')
+      else showBanner(iShoot ? 'YOUR SHOT' : 'SAVE IT!', 'neutral', iShoot ? 'Pull back, release to shoot' : 'Drag to move · flick to dive')
       sfx.whistle()
       const pending = pendingShot.current
       if (pending && pending.t === 'shot' && pending.turn === t) {
@@ -342,16 +343,17 @@ export function Game({ transport, me, myName, onExit, onMatchEnd }: Props) {
 
       if (r === 'keeper' && active) {
         let forceSend = false
-        if (engine.wantLock) {
-          engine.wantLock = false
+        if (engine.pendingDive) {
+          const d = engine.pendingDive
+          engine.pendingDive = null
           if (engine.keeper.dive === null) {
-            engine.keeper = lockDive(engine.keeper, engine.keeperInput)
+            engine.keeper = lockDive(engine.keeper, d.dir, d.high)
             forceSend = true
             haptic.heavy()
             sfx.dive()
           }
         }
-        engine.keeper = stepKeeper(engine.keeper, engine.keeperInput, dt)
+        engine.keeper = stepKeeper(engine.keeper, engine.keeperTarget, dt)
         if (forceSend || now - lastSend >= KEEPER_SEND_MS) {
           lastSend = now
           const k = engine.keeper
@@ -371,7 +373,7 @@ export function Game({ transport, me, myName, onExit, onMatchEnd }: Props) {
         // play it forward from the last packet, then smooth out small corrections.
         const remote = engine.remoteKeeper
         const ahead = Math.min(200, now - engine.remoteAt)
-        const target = remote.dive !== null ? stepKeeper(remote, NO_INPUT, ahead) : remote
+        const target = remote.dive !== null ? stepKeeper(remote, remote, ahead) : remote
         const a = 1 - Math.pow(0.00002, dt / 1000)
         engine.keeper = { ...target, x: engine.keeper.x + (target.x - engine.keeper.x) * a }
       }
@@ -400,6 +402,16 @@ export function Game({ transport, me, myName, onExit, onMatchEnd }: Props) {
   // ---------- input ----------
 
   const shootPointer = useRef<number | null>(null)
+  const keeperPointer = useRef<number | null>(null)
+  /** recent finger samples, to detect a dive flick */
+  const trail = useRef<{ x: number; y: number; t: number }[]>([])
+
+  const keeperTargetFrom = (p: { x: number; y: number }) => ({
+    x: 180 + (p.x - 180) * 0.9,
+    h: Math.max(0, Math.min(KEEPER_MAX_JUMP, (470 - p.y) * 0.25)),
+  })
+
+  const keeperActive = () => roleRef.current === 'keeper' && (phaseRef.current === 'aim' || phaseRef.current === 'flight')
 
   const onPointerDown = (p: { x: number; y: number }, id: number) => {
     sfx.unlock()
@@ -410,14 +422,37 @@ export function Game({ transport, me, myName, onExit, onMatchEnd }: Props) {
         engine.chargeStart = performance.now()
         haptic.light()
       }
+    } else if (keeperActive()) {
+      keeperPointer.current = id
+      trail.current = [{ ...p, t: performance.now() }]
+      if (engine.keeper.dive === null) engine.keeperTarget = keeperTargetFrom(p)
     }
   }
   const onPointerMove = (p: { x: number; y: number }, id: number) => {
     if (shootPointer.current === id && engine.pull) {
       engine.pull = { dx: BALL_START.x - p.x, dy: p.y - BALL_START.y }
+    } else if (keeperPointer.current === id && keeperActive()) {
+      const now = performance.now()
+      trail.current = [...trail.current.filter((s) => now - s.t < 90), { ...p, t: now }]
+      if (engine.keeper.dive !== null) return
+      engine.keeperTarget = keeperTargetFrom(p)
+      // A fast sideways flick locks in a dive that way. Flick from high up = high dive.
+      const first = trail.current[0]
+      const dt = (now - first.t) / 1000
+      if (dt > 0.02) {
+        const vx = (p.x - first.x) / dt
+        if (Math.abs(vx) > FLICK_SPEED && Math.abs(p.x - first.x) > 24) {
+          engine.pendingDive = { dir: vx < 0 ? -1 : 1, high: engine.keeperTarget.h > 12 || p.y < first.y - 25 }
+        }
+      }
     }
   }
   const onPointerUp = (p: { x: number; y: number }, id: number) => {
+    if (keeperPointer.current === id) {
+      keeperPointer.current = null
+      engine.keeperTarget = { x: engine.keeperTarget.x, h: 0 }
+      return
+    }
     if (shootPointer.current !== id) return
     shootPointer.current = null
     const aim = aimFromPull(BALL_START.x - p.x, p.y - BALL_START.y)
@@ -434,36 +469,39 @@ export function Game({ transport, me, myName, onExit, onMatchEnd }: Props) {
     }
   }
 
-  // ---------- keeper controls (on-screen arrows + lock-in, or keyboard) ----------
-
-  const setKeeperKey = useCallback(
-    (key: 'left' | 'right' | 'up', down: boolean) => {
-      engine.keeperInput = { ...engine.keeperInput, [key]: down }
-    },
-    [engine],
-  )
-  const lockIn = useCallback(() => {
-    const ph = phaseRef.current
-    if (roleRef.current === 'keeper' && (ph === 'aim' || ph === 'flight') && engine.keeper.dive === null) engine.wantLock = true
-  }, [engine])
+  // ---------- keyboard for keepers on desktop: arrows move, up jumps, space dives ----------
 
   useEffect(() => {
-    const map: Record<string, 'left' | 'right' | 'up'> = { ArrowLeft: 'left', a: 'left', ArrowRight: 'right', d: 'right', ArrowUp: 'up', w: 'up' }
-    const down = (e: KeyboardEvent) => {
-      if (map[e.key]) setKeeperKey(map[e.key], true)
-      if (e.key === ' ' || e.key === 'Enter') {
-        e.preventDefault()
-        lockIn()
-      }
+    const keys = new Set<string>()
+    const apply = () => {
+      if (roleRef.current !== 'keeper' || engine.keeper.dive !== null) return
+      const left = keys.has('ArrowLeft') || keys.has('a')
+      const right = keys.has('ArrowRight') || keys.has('d')
+      const x = left && !right ? 0 : right && !left ? 400 : engine.keeper.x
+      engine.keeperTarget = { x, h: keys.has('ArrowUp') || keys.has('w') ? KEEPER_MAX_JUMP : 0 }
     }
-    const up = (e: KeyboardEvent) => map[e.key] && setKeeperKey(map[e.key], false)
+    const down = (e: KeyboardEvent) => {
+      keys.add(e.key)
+      if ((e.key === ' ' || e.key === 'Enter') && keeperActive()) {
+        e.preventDefault()
+        const left = keys.has('ArrowLeft') || keys.has('a')
+        const right = keys.has('ArrowRight') || keys.has('d')
+        const dir = left && !right ? -1 : right && !left ? 1 : 0
+        engine.pendingDive = { dir, high: keys.has('ArrowUp') || keys.has('w') }
+      }
+      apply()
+    }
+    const up = (e: KeyboardEvent) => {
+      keys.delete(e.key)
+      apply()
+    }
     window.addEventListener('keydown', down)
     window.addEventListener('keyup', up)
     return () => {
       window.removeEventListener('keydown', down)
       window.removeEventListener('keyup', up)
     }
-  }, [lockIn, setKeeperKey])
+  }, [engine])
 
   const sendEmote = (e: string) => {
     transport.send({ t: 'emote', e })
@@ -510,8 +548,6 @@ export function Game({ transport, me, myName, onExit, onMatchEnd }: Props) {
         emotes={emotes}
         onEmote={sendEmote}
         onExit={onExit}
-        onKeeperKey={setKeeperKey}
-        onLock={lockIn}
       />
       {phase === 'handshake' && !disconnected && (
         <div className="absolute inset-0 grid place-items-center bg-slate-950/70 backdrop-blur-sm">
