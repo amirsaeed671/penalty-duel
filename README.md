@@ -1,6 +1,6 @@
 # ⚽ Penalty Duel
 
-**Real-time 1v1 online penalty shootouts — crafted by Amir Ali.**
+**Real-time 1v1 & 2v2 online penalty shootouts — crafted by Amir Ali.**
 
 One player creates a room and shares a 5-character code, the other joins, and you take turns
 shooting and keeping. Five kicks each; if it's level after five, it goes to **sudden death**.
@@ -21,6 +21,10 @@ and shipped to Android and iOS with Capacitor.
 - HUD: live score, kick-by-kick history, round / sudden-death indicator, shot clock, power meter
   and speed (km/h), P2P ping, emotes.
 - Profile with XP, levels, ranks, win streaks and career stats (stored on the device).
+- **2v2 rooms**: up to 4 players per room. The host sorts players into two teams in the lobby
+  (tap a guest to switch sides) and kicks off 1v1, 2v1 or 2v2. Teams alternate kicks; inside a team
+  the shooter rotates each round and the teammate keeps goal on the next kick, so everyone shoots
+  and saves. Players who aren't involved in a kick watch it live. The results screen shows per-player goals and saves.
 - **Practice vs Bot**: offline mode against `ROBO-KEEPER`, using the same protocol as online play.
 
 ## Networking: why it's fast
@@ -36,6 +40,9 @@ devices** over WebRTC DataChannels, so no game server sits in between.
   the keeper's own true position when the ball reaches the line. Latency can't make a clean save
   count as a goal. Both clients run the same deterministic shot physics (`src/game/physics.ts`),
   so the ball flight looks the same on both screens.
+- **Rooms of up to 4**: the host's device acts as a small hub. Each guest connects to the host,
+  which stamps every message with the sender's seat and relays it to the other guests. Gameplay stays
+  peer-to-peer, with no game server.
 - The shooter's view interpolates the remote keeper smoothly, and the HUD shows the live P2P ping.
 
 The free `0.peerjs.com` cloud server is used by default. For production you can run your own

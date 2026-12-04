@@ -4,9 +4,49 @@ export const REGULATION_KICKS = 5
 
 export interface KickRecord {
   turn: number
+  /** shooting TEAM */
   shooter: 0 | 1
   outcome: Outcome
   speedKmh: number
+  /** player seats (for individual stats in 2v2) */
+  shooterSeat: number
+  keeperSeat: number
+}
+
+export interface Seated {
+  seat: number
+  team: 0 | 1
+}
+
+function membersOf<T extends Seated>(players: T[], team: 0 | 1) {
+  return players.filter((p) => p.team === team).sort((a, b) => a.seat - b.seat)
+}
+
+/**
+ * Who shoots and who keeps on a turn. Teams alternate kicks; within a team the
+ * players rotate, and the teammate who isn't shooting keeps goal next, so in
+ * 2v2 everybody takes turns at both.
+ */
+export function matchupFor<T extends Seated>(m: MatchState, players: T[], turn: number) {
+  const team = shooterForTurn(m, turn)
+  const round = Math.floor(turn / 2)
+  const attackers = membersOf(players, team)
+  const defenders = membersOf(players, (1 - team) as 0 | 1)
+  const shooter = attackers[round % attackers.length]
+  const keeper = defenders[(round + 1) % defenders.length]
+  return { team, shooter, keeper }
+}
+
+export function playerStats(m: MatchState, seat: number) {
+  const shots = m.kicks.filter((k) => k.shooterSeat === seat)
+  const faced = m.kicks.filter((k) => k.keeperSeat === seat)
+  return {
+    goals: shots.filter((k) => k.outcome === 'goal').length,
+    shots: shots.length,
+    saves: faced.filter((k) => k.outcome === 'save').length,
+    faced: faced.length,
+    topSpeed: shots.reduce((s, k) => Math.max(s, k.speedKmh), 0),
+  }
 }
 
 export interface MatchState {

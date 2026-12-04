@@ -98,7 +98,7 @@ export function Home({ profile, onName, onCreate, onJoin, onPractice }: Props) {
                 <b className="text-cyan-300">Rules:</b> 5 kicks each, taking turns. Level after 5? <b className="text-amber-300">Sudden death</b> until someone misses.
               </li>
               <li>
-                <b className="text-cyan-300">Online:</b> create a room and share the 5-letter code. Your friend joins and you play directly peer-to-peer.
+                <b className="text-cyan-300">Online:</b> create a room and share the 5-letter code. Play 1v1, or bring up to 4 players for 2v2: teammates take turns shooting and keeping. All peer-to-peer.
               </li>
             </ul>
             <button className="btn-primary mt-5 w-full" onClick={() => setHelp(false)}>

@@ -1,19 +1,26 @@
-import { goalsOf, statsFor, type MatchState } from '../game/match'
+import { goalsOf, playerStats, statsFor, type MatchState } from '../game/match'
+import type { Player } from '../net/protocol'
 import { COLORS } from './Game'
 
 interface Props {
   match: MatchState
-  me: 0 | 1
+  myTeam: 0 | 1
+  mySeat: number
+  players: Player[]
   names: [string, string]
   xp: number
-  rematch: { mine: boolean; theirs: boolean }
+  rematchSeats: number[]
   disconnected: boolean
   onRematch(): void
   onExit(): void
 }
 
-export function GameOver({ match, me, names, xp, rematch, disconnected, onRematch, onExit }: Props) {
+export function GameOver({ match, myTeam: me, mySeat, players, names, xp, rematchSeats, disconnected, onRematch, onExit }: Props) {
   const opp = (1 - me) as 0 | 1
+  const teamMode = players.length > 2
+  const iAsked = rematchSeats.includes(mySeat)
+  const othersAsked = rematchSeats.filter((s) => s !== mySeat).length
+  const need = players.length
   const won = match.winner === me
   const mine = statsFor(match, me)
   const theirs = statsFor(match, opp)
@@ -59,6 +66,35 @@ export function GameOver({ match, me, names, xp, rematch, disconnected, onRematc
           ))}
         </div>
 
+        {teamMode && (
+          <div className="mt-3 overflow-hidden rounded-xl border border-white/10 text-sm">
+            <div className="grid grid-cols-[1fr_auto_auto] gap-3 bg-white/5 px-3 py-1.5 text-[10px] font-bold tracking-widest text-slate-400">
+              <span className="text-left">PLAYER</span>
+              <span>GOALS</span>
+              <span>SAVES</span>
+            </div>
+            {[...players]
+              .sort((a, b) => (a.team === me ? 0 : 1) - (b.team === me ? 0 : 1) || a.seat - b.seat)
+              .map((pl) => {
+                const st = playerStats(match, pl.seat)
+                return (
+                  <div key={pl.seat} className="grid grid-cols-[1fr_auto_auto] gap-3 px-3 py-1.5">
+                    <span className="truncate text-left font-bold" style={{ color: pl.team === me ? COLORS.me : COLORS.them }}>
+                      {pl.name}
+                      {pl.seat === mySeat && <span className="ml-1 text-[9px] text-slate-400">(YOU)</span>}
+                    </span>
+                    <span className="w-12 font-bold">
+                      {st.goals}/{st.shots}
+                    </span>
+                    <span className="w-12 font-bold">
+                      {st.saves}/{st.faced}
+                    </span>
+                  </div>
+                )
+              })}
+          </div>
+        )}
+
         <div className="mt-4 flex items-center justify-center gap-2 rounded-xl bg-amber-300/10 py-2 font-display text-amber-300">
           +{xp} XP
         </div>
@@ -67,8 +103,16 @@ export function GameOver({ match, me, names, xp, rematch, disconnected, onRematc
           <button className="btn-secondary flex-1" onClick={onExit}>
             Menu
           </button>
-          <button className="btn-primary flex-1" disabled={disconnected || rematch.mine} onClick={onRematch}>
-            {disconnected ? 'Opponent left' : rematch.mine ? (rematch.theirs ? 'Starting…' : 'Waiting…') : rematch.theirs ? 'Accept rematch!' : 'Rematch'}
+          <button className="btn-primary flex-1" disabled={disconnected || iAsked} onClick={onRematch}>
+            {disconnected
+              ? 'Player left'
+              : iAsked
+                ? rematchSeats.length >= need
+                  ? 'Starting…'
+                  : `Waiting ${rematchSeats.length}/${need}`
+                : othersAsked > 0
+                  ? `Rematch! (${othersAsked}/${need - 1} ready)`
+                  : 'Rematch'}
           </button>
         </div>
       </div>

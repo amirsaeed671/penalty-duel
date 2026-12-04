@@ -12,7 +12,7 @@ import {
 } from '../game/physics'
 import { applyKick, newMatch, shooterForTurn, type MatchState } from '../game/match'
 import { COUNTDOWN_MS, KEEPER_SEND_MS, OUTCOME_MS } from '../game/timing'
-import { PROTOCOL_VERSION, TransportBase, type Msg, type Transport } from './protocol'
+import { TransportBase, type Msg, type Transport } from './protocol'
 
 const rand = (a: number, b: number) => a + Math.random() * (b - a)
 
@@ -43,15 +43,16 @@ export class BotTransport extends TransportBase implements Transport {
   }
 
   private reply(msg: Msg, delay = 30) {
-    this.later(delay, () => !this.closed && this.emit(msg))
+    this.later(delay, () => !this.closed && this.emit({ ...msg, from: 1 }))
+  }
+
+  protected emit(msg: Msg) {
+    super.emit({ ...msg, from: 1 })
   }
 
   send(msg: Msg) {
     if (this.closed) return
     switch (msg.t) {
-      case 'hello':
-        this.reply({ t: 'hello', name: BOT_NAME, v: PROTOCOL_VERSION })
-        break
       case 'start':
         this.clearTimers()
         this.match = newMatch(msg.first)
@@ -70,7 +71,7 @@ export class BotTransport extends TransportBase implements Transport {
         this.reply({ t: 'rematch' }, 600)
         break
       case 'ping':
-        this.reply({ t: 'pong', ts: msg.ts }, 5)
+        this.reply({ t: 'pong', ts: msg.ts, to: 0 }, 5)
         break
       case 'emote':
         if (Math.random() < 0.5) this.reply({ t: 'emote', e: ['😤', '😂', '🔥', '👏'][Math.floor(rand(0, 4))] }, 900)
@@ -85,7 +86,7 @@ export class BotTransport extends TransportBase implements Transport {
   private record(turn: number, outcome: Outcome, speedKmh: number) {
     if (!this.match) return
     const shooter = shooterForTurn(this.match, turn)
-    this.match = applyKick(this.match, { turn, shooter, outcome, speedKmh })
+    this.match = applyKick(this.match, { turn, shooter, outcome, speedKmh, shooterSeat: shooter, keeperSeat: 1 - shooter })
     if (this.match.winner === null) this.scheduleTurn(turn + 1, OUTCOME_MS)
   }
 

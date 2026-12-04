@@ -20,7 +20,10 @@ interface Props {
   ping: number | null
   practice: boolean
   lastSpeed: number | null
-  emotes: { id: number; e: string; mine: boolean }[]
+  emotes: { id: number; e: string; mine: boolean; name: string }[]
+  /** who is shooting / keeping this turn (display names) */
+  matchup: { shooter: string; keeper: string; team: 0 | 1 } | null
+  teamMode: boolean
   onEmote(e: string): void
   onExit(): void
 }
@@ -40,7 +43,7 @@ export function Hud(p: Props) {
       {/* Scoreboard */}
       <div className="mx-2 mt-2 rounded-2xl border border-white/10 bg-slate-950/75 p-2 shadow-xl shadow-black/40 backdrop-blur-md">
         <div className="flex items-center gap-2">
-          <PlayerCard name={p.names[me]} you color={COLORS.me} active={p.role === 'shooter'} label={p.role === 'shooter' ? 'SHOOTING' : p.role === 'keeper' ? 'IN GOAL' : ''} />
+          <PlayerCard name={p.names[me]} you={!p.teamMode} color={COLORS.me} active={p.matchup?.team === me} label={!p.matchup ? '' : p.matchup.team === me ? 'SHOOTING' : 'IN GOAL'} />
           <div className="flex flex-col items-center px-1">
             <div className="font-display text-3xl leading-none tabular-nums">
               <span className="text-cyan-300">{myGoals}</span>
@@ -51,13 +54,22 @@ export function Hud(p: Props) {
               {sudden ? 'SUDDEN DEATH' : match ? `ROUND ${Math.min(roundOf(p.turn), REGULATION_KICKS)}/${REGULATION_KICKS}` : 'PRE-MATCH'}
             </div>
           </div>
-          <PlayerCard name={p.names[opp]} color={COLORS.them} active={p.role === 'keeper'} right label={p.role === 'keeper' ? 'SHOOTING' : p.role === 'shooter' ? 'IN GOAL' : ''} />
+          <PlayerCard name={p.names[opp]} color={COLORS.them} active={p.matchup?.team === opp} right label={!p.matchup ? '' : p.matchup.team === opp ? 'SHOOTING' : 'IN GOAL'} />
         </div>
         <div className="mt-2 flex justify-between gap-3 px-1">
           <KickDots match={match} player={me} color="cyan" />
           <KickDots match={match} player={opp} color="rose" right />
         </div>
       </div>
+
+      {p.teamMode && p.matchup && p.phase !== 'over' && (
+        <div className="mx-auto mt-2 flex items-center gap-2 rounded-full bg-slate-900/85 px-3 py-1 text-[11px] font-bold">
+          <span className={p.matchup.team === me ? 'text-cyan-300' : 'text-rose-300'}>⚽ {p.matchup.shooter}</span>
+          <span className="text-slate-500">vs</span>
+          <span className={p.matchup.team === me ? 'text-rose-300' : 'text-cyan-300'}>🧤 {p.matchup.keeper}</span>
+          {p.role === 'none' && <span className="ml-1 rounded-full bg-white/10 px-1.5 text-[9px] text-slate-300">WATCHING</span>}
+        </div>
+      )}
 
       {/* Status strip */}
       <div className="mx-3 mt-2 flex items-center justify-between text-[10px] font-semibold tracking-wider text-slate-300">
@@ -108,7 +120,7 @@ export function Hud(p: Props) {
         {p.emotes.map((e) => (
           <div key={e.id} className={`emote-pop flex items-center gap-2 rounded-full px-3 py-1 text-sm font-bold ${e.mine ? 'bg-cyan-500/80' : 'bg-rose-500/80'}`}>
             <span className="text-xl">{e.e}</span>
-            <span className="text-[10px] tracking-wider">{e.mine ? 'YOU' : p.names[opp].toUpperCase()}</span>
+            <span className="text-[10px] tracking-wider">{e.name.toUpperCase()}</span>
           </div>
         ))}
       </div>
@@ -119,7 +131,7 @@ export function Hud(p: Props) {
           <div key={p.countdown} className="banner-pop text-center">
             <div className="font-display text-8xl text-white drop-shadow-[0_6px_0_rgba(0,0,0,0.6)]">{p.countdown}</div>
             <div className="mt-2 font-display text-sm tracking-widest text-amber-300">
-              {match && match.first === me ? 'YOU SHOOT FIRST' : `${p.names[opp].toUpperCase()} SHOOTS FIRST`}
+              {match && match.first === me ? (p.teamMode ? 'YOUR TEAM SHOOTS FIRST' : 'YOU SHOOT FIRST') : `${p.names[opp].toUpperCase()} ${p.teamMode ? 'SHOOT' : 'SHOOTS'} FIRST`}
             </div>
           </div>
         </div>
