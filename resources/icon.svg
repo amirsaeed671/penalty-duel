@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <radialGradient id="bg" cx="0.5" cy="0.3" r="0.8"><stop offset="0" stop-color="#166534"/><stop offset="1" stop-color="#05130c"/></radialGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#22d3ee" stop-opacity="0.45"/><stop offset="1" stop-color="#22d3ee" stop-opacity="0"/></radialGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <rect x="192" y="250" width="640" height="300" fill="none" stroke="#f8fafc" stroke-width="22" stroke-linejoin="round"/>
+  <g stroke="#f8fafc" stroke-opacity="0.25" stroke-width="5">
+    <path d="M192 300 L832 300 M192 350 L832 350 M192 400 L832 400 M192 450 L832 450 M192 500 L832 500"/>
+    <path d="M250 250 L250 550 M320 250 L320 550 M390 250 L390 550 M460 250 L460 550 M530 250 L530 550 M600 250 L600 550 M670 250 L670 550 M740 250 L740 550"/>
+  </g>
+  <circle cx="512" cy="640" r="260" fill="url(#glow)"/>
+  <g transform="translate(512 650)">
+    <circle r="170" fill="#f8fafc" stroke="#0f172a" stroke-width="16"/>
+    <polygon points="0,-66 62.8,-20.4 38.8,53.4 -38.8,53.4 -62.8,-20.4" fill="#0f172a"/>
+    <g stroke="#0f172a" stroke-width="16">
+      <line x1="0" y1="-66" x2="0" y2="-162"/><line x1="62.8" y1="-20.4" x2="154" y2="-50"/><line x1="38.8" y1="53.4" x2="95" y2="131"/><line x1="-38.8" y1="53.4" x2="-95" y2="131"/><line x1="-62.8" y1="-20.4" x2="-154" y2="-50"/>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,537 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Pitch } from './Pitch'
+import { Hud } from './Hud'
+import { GameOver } from './GameOver'
+import { createEngine, resetForTurn } from '../game/engine'
+import {
+  BALL_START,
+  KEEPER_HOME,
+  KEEPER_MAX_JUMP,
+  SHOT_CLOCK_MS,
+  computeShot,
+  isValidPull,
+  resolveShot,
+  stepKeeper,
+  type Outcome,
+  type ShotInput,
+} from '../game/physics'
+import { applyKick, isSuddenDeath, newMatch, shooterForTurn, type MatchState } from '../game/match'
+import { COUNTDOWN_MS, KEEPER_SEND_MS, OUTCOME_MS } from '../game/timing'
+import { PROTOCOL_VERSION, type Msg, type Transport } from '../net/protocol'
+import { sfx } from '../lib/sound'
+import { haptic } from '../lib/haptics'
+
+export type Phase = 'handshake' | 'countdown' | 'aim' | 'flight' | 'outcome' | 'over'
+
+export interface Banner {
+  key: number
+  text: string
+  sub?: string
+  tone: 'good' | 'bad' | 'neutral'
+}
+
+interface Props {
+  transport: Transport
+  me: 0 | 1
+  myName: string
+  onExit(): void
+  onMatchEnd(r: { won: boolean; goals: number; saves: number; practice: boolean }): number
+}
+
+export const COLORS = { me: '#22d3ee', them: '#fb7185' }
+
+export function Game({ transport, me, myName, onExit, onMatchEnd }: Props) {
+  const engine = useMemo(createEngine, [])
+  const [phase, setPhase] = useState<Phase>('handshake')
+  const [match, setMatch] = useState<MatchState | null>(null)
+  const [turn, setTurn] = useState(0)
+  const [oppName, setOppName] = useState('…')
+  const [banner, setBanner] = useState<Banner | null>(null)
+  const [countdown, setCountdown] = useState(0)
+  const [ping, setPing] = useState<number | null>(null)
+  const [emotes, setEmotes] = useState<{ id: number; e: string; mine: boolean }[]>([])
+  const [disconnected, setDisconnected] = useState(false)
+  const [rematch, setRematch] = useState({ mine: false, theirs: false })
+  const rematchRef = useRef(rematch)
+  const [xpGained, setXpGained] = useState(0)
+  const [lastSpeed, setLastSpeed] = useState<number | null>(null)
+
+  // Refs mirror state for use inside the realtime loop / network callbacks.
+  const phaseRef = useRef(phase)
+  const matchRef = useRef(match)
+  const turnRef = useRef(turn)
+  const pendingShot = useRef<Msg | null>(null)
+  const pendingResult = useRef<Extract<Msg, { t: 'result' }> | null>(null)
+  const resolvedTurn = useRef(-1)
+  const timers = useRef(new Set<ReturnType<typeof setTimeout>>())
+  const matchNo = useRef(0)
+  const shotTimedOut = useRef(false)
+  phaseRef.current = phase
+  matchRef.current = match
+  turnRef.current = turn
+
+  const opp = (1 - me) as 0 | 1
+  const shooter = match ? shooterForTurn(match, turn) : null
+  const role: 'shooter' | 'keeper' | 'none' = shooter === null ? 'none' : shooter === me ? 'shooter' : 'keeper'
+  const roleRef = useRef(role)
+  roleRef.current = role
+
+  const later = useCallback((ms: number, fn: () => void) => {
+    const id = setTimeout(() => {
+      timers.current.delete(id)
+      fn()
+    }, ms)
+    timers.current.add(id)
+  }, [])
+
+  const showBanner = useCallback((text: string, tone: Banner['tone'], sub?: string) => {
+    setBanner({ key: performance.now(), text, tone, sub })
+  }, [])
+
+  // ---------- turn flow ----------
+
+  const beginTurn = useCallback(
+    (t: number) => {
+      const m = matchRef.current
+      if (!m) return
+      resetForTurn(engine, performance.now())
+      shotTimedOut.current = false
+      setLastSpeed(null)
+      setTurn(t)
+      turnRef.current = t
+      setPhase('aim')
+      phaseRef.current = 'aim'
+      const iShoot = shooterForTurn(m, t) === me
+      if (t === 10 && isSuddenDeath(m)) showBanner('SUDDEN DEATH', 'neutral', 'Next miss could be fatal')
+      else showBanner(iShoot ? 'YOUR SHOT' : 'SAVE IT!', 'neutral', iShoot ? 'Pull the ball back & release' : 'Drag to move your keeper')
+      sfx.whistle()
+      const pending = pendingShot.current
+      if (pending && pending.t === 'shot' && pending.turn === t) {
+        pendingShot.current = null
+        receiveShot(pending)
+      }
+    },
+    [engine, me, showBanner],
+  )
+
+  const finishKick = useCallback(
+    (t: number, outcome: Outcome, speedKmh: number, timedOut = false) => {
+      const m = matchRef.current
+      if (!m || resolvedTurn.current >= t) return
+      resolvedTurn.current = t
+      const kickShooter = shooterForTurn(m, t)
+      const next = applyKick(m, { turn: t, shooter: kickShooter, outcome, speedKmh })
+      matchRef.current = next
+      setMatch(next)
+      engine.outcome = outcome
+      engine.outcomeStart = performance.now()
+      setPhase('outcome')
+      phaseRef.current = 'outcome'
+
+      const iShot = kickShooter === me
+      const goodForMe = iShot ? outcome === 'goal' : outcome !== 'goal'
+      const text = timedOut ? 'TIME UP!' : { goal: 'GOAL!', save: 'SAVED!', wide: 'WIDE!', over: 'OVER!', post: 'POST!' }[outcome]
+      const sub = outcome === 'goal' ? (iShot ? 'Top bins!' : 'Beaten…') : outcome === 'save' ? (iShot ? 'Denied by the keeper' : 'What a stop!') : iShot ? 'Missed the target' : 'Let off the hook'
+      showBanner(text, goodForMe ? 'good' : 'bad', sub)
+      if (outcome === 'goal') sfx.goal()
+      else if (outcome === 'save') sfx.save()
+      else if (outcome === 'post') sfx.post()
+      else sfx.miss()
+      if (goodForMe) haptic.success()
+      else haptic.error()
+
+      later(OUTCOME_MS, () => {
+        if (next.winner !== null) {
+          setPhase('over')
+          phaseRef.current = 'over'
+          const won = next.winner === me
+          won ? sfx.win() : sfx.lose()
+          const goals = next.kicks.filter((k) => k.shooter === me && k.outcome === 'goal').length
+          const saves = next.kicks.filter((k) => k.shooter !== me && k.outcome === 'save').length
+          setXpGained(onMatchEnd({ won, goals, saves, practice: transport.kind === 'bot' }))
+        } else {
+          beginTurn(t + 1)
+        }
+      })
+    },
+    [beginTurn, engine, later, me, onMatchEnd, showBanner, transport.kind],
+  )
+
+  const launchShot = useCallback(
+    (input: ShotInput) => {
+      engine.shot = computeShot(input)
+      engine.shotStart = performance.now()
+      engine.pull = null
+      setLastSpeed(engine.shot.speedKmh)
+      setPhase('flight')
+      phaseRef.current = 'flight'
+      sfx.kick()
+    },
+    [engine],
+  )
+
+  /** Keeper side: a shot came in from the opponent. */
+  const receiveShot = useCallback(
+    (msg: Extract<Msg, { t: 'shot' }>) => {
+      if (msg.turn !== turnRef.current || phaseRef.current !== 'aim') {
+        if (msg.turn >= turnRef.current) pendingShot.current = msg
+        return
+      }
+      if (msg.timeout) {
+        const k = engine.keeper
+        transport.send({ t: 'result', turn: msg.turn, outcome: 'wide', kx: k.x, kh: k.h, kvx: k.vx })
+        finishKick(msg.turn, 'wide', 0, true)
+        return
+      }
+      launchShot(msg.input)
+    },
+    [engine, finishKick, launchShot, transport],
+  )
+
+  /** Shooter side: the keeper told us how it ended. */
+  const receiveResult = useCallback(
+    (msg: Extract<Msg, { t: 'result' }>) => {
+      if (msg.turn !== turnRef.current) return
+      engine.remoteKeeper = { x: msg.kx, h: msg.kh, vx: msg.kvx }
+      engine.keeper = { x: msg.kx, h: msg.kh, vx: msg.kvx }
+      if (shotTimedOut.current || !engine.shot) {
+        finishKick(msg.turn, msg.outcome, 0, true)
+        return
+      }
+      const landsIn = engine.shotStart + engine.shot.duration - performance.now()
+      const speed = engine.shot.speedKmh
+      if (landsIn > 0) {
+        pendingResult.current = msg
+        later(landsIn, () => {
+          pendingResult.current = null
+          finishKick(msg.turn, msg.outcome, speed)
+        })
+      } else finishKick(msg.turn, msg.outcome, speed)
+    },
+    [engine, finishKick, later],
+  )
+
+  const startMatch = useCallback(
+    (first: 0 | 1) => {
+      timers.current.forEach(clearTimeout)
+      timers.current.clear()
+      const m = newMatch(first)
+      matchRef.current = m
+      setMatch(m)
+      resolvedTurn.current = -1
+      pendingShot.current = null
+      setTurn(0)
+      turnRef.current = 0
+      rematchRef.current = { mine: false, theirs: false }
+      setRematch(rematchRef.current)
+      setXpGained(0)
+      resetForTurn(engine, performance.now())
+      setPhase('countdown')
+      phaseRef.current = 'countdown'
+      const steps = Math.round(COUNTDOWN_MS / 1000)
+      for (let i = 0; i < steps; i++) {
+        later(i * 1000, () => {
+          setCountdown(steps - i)
+          sfx.tick()
+        })
+      }
+      later(COUNTDOWN_MS, () => {
+        setCountdown(0)
+        beginTurn(0)
+      })
+    },
+    [beginTurn, engine, later],
+  )
+
+  // ---------- network ----------
+
+  const handlers = useRef<(m: Msg) => void>(() => {})
+  handlers.current = (msg: Msg) => {
+    switch (msg.t) {
+      case 'hello':
+        setOppName(msg.name.slice(0, 16) || 'Opponent')
+        if (me === 0 && !matchRef.current) {
+          const first = (Math.random() < 0.5 ? 0 : 1) as 0 | 1
+          matchNo.current++
+          transport.send({ t: 'start', first, match: matchNo.current })
+          startMatch(first)
+        }
+        break
+      case 'start':
+        if (me === 1) startMatch(msg.first)
+        break
+      case 'kp':
+        if (msg.turn === turnRef.current && msg.seq > engine.remoteSeq && roleRef.current === 'shooter') {
+          engine.remoteSeq = msg.seq
+          engine.remoteKeeper = { x: msg.x, h: msg.h, vx: msg.vx }
+        }
+        break
+      case 'shot':
+        receiveShot(msg)
+        break
+      case 'result':
+        receiveResult(msg)
+        break
+      case 'emote':
+        pushEmote(msg.e, false)
+        break
+      case 'rematch':
+        rematchRef.current = { ...rematchRef.current, theirs: true }
+        setRematch(rematchRef.current)
+        if (rematchRef.current.mine && me === 0) hostRestart()
+        break
+      case 'ping':
+        transport.send({ t: 'pong', ts: msg.ts })
+        break
+      case 'pong':
+        setPing(Math.round(performance.now() - msg.ts))
+        break
+      case 'bye':
+        setDisconnected(true)
+        break
+    }
+  }
+
+  const hostRestart = () => {
+    const first = (Math.random() < 0.5 ? 0 : 1) as 0 | 1
+    matchNo.current++
+    transport.send({ t: 'start', first, match: matchNo.current })
+    startMatch(first)
+  }
+
+  const emoteId = useRef(0)
+  const pushEmote = (e: string, mine: boolean) => {
+    const id = ++emoteId.current
+    setEmotes((list) => [...list.slice(-4), { id, e, mine }])
+    later(2200, () => setEmotes((list) => list.filter((x) => x.id !== id)))
+  }
+
+  useEffect(() => {
+    const off = transport.onMessage((m) => handlers.current(m))
+    const offClose = transport.onClose(() => setDisconnected(true))
+    transport.send({ t: 'hello', name: myName, v: PROTOCOL_VERSION })
+    const pinger = setInterval(() => transport.send({ t: 'ping', ts: performance.now() }), 2000)
+    const allTimers = timers.current
+    return () => {
+      off()
+      offClose()
+      clearInterval(pinger)
+      allTimers.forEach(clearTimeout)
+    }
+  }, [transport, myName])
+
+  // ---------- realtime loop: keeper physics, streaming, shot resolution, shot clock ----------
+
+  useEffect(() => {
+    let raf = 0
+    let last = performance.now()
+    let lastSend = 0
+    let seq = 0
+    let lastTick = 0
+    const loop = () => {
+      const now = performance.now()
+      const dt = Math.min(50, now - last)
+      last = now
+      const ph = phaseRef.current
+      const r = roleRef.current
+      const active = ph === 'aim' || ph === 'flight'
+
+      if (r === 'keeper' && active) {
+        engine.keeper = stepKeeper(engine.keeper, engine.keeperTarget, dt)
+        if (now - lastSend >= KEEPER_SEND_MS) {
+          lastSend = now
+          const k = engine.keeper
+          transport.sendFast({ t: 'kp', turn: turnRef.current, seq: ++seq, x: Math.round(k.x * 10) / 10, h: Math.round(k.h * 10) / 10, vx: Math.round(k.vx) })
+        }
+        // Keeper is authoritative: resolve when the ball reaches the line.
+        if (ph === 'flight' && engine.shot && now - engine.shotStart >= engine.shot.duration && resolvedTurn.current < turnRef.current) {
+          const outcome = resolveShot(engine.shot, engine.keeper)
+          const k = engine.keeper
+          transport.send({ t: 'result', turn: turnRef.current, outcome, kx: k.x, kh: k.h, kvx: k.vx })
+          finishKick(turnRef.current, outcome, engine.shot.speedKmh)
+        }
+      } else if (r === 'shooter' && active) {
+        // Smoothly chase the latest networked keeper position.
+        const target = engine.remoteKeeper
+        const a = 1 - Math.pow(0.0005, dt / 1000) // ~frame-rate independent smoothing
+        engine.keeper = {
+          x: engine.keeper.x + (target.x - engine.keeper.x) * a,
+          h: engine.keeper.h + (target.h - engine.keeper.h) * a,
+          vx: target.vx,
+        }
+      }
+
+      // shot clock
+      if (ph === 'aim') {
+        const left = SHOT_CLOCK_MS - (now - engine.aimStart)
+        if (left < 3000 && Math.floor(left / 1000) !== lastTick) {
+          lastTick = Math.floor(left / 1000)
+          if (left > 0) sfx.tick()
+        }
+        if (r === 'shooter' && left <= 0 && !shotTimedOut.current) {
+          shotTimedOut.current = true
+          engine.pull = null
+          setPhase('flight')
+          phaseRef.current = 'flight'
+          transport.send({ t: 'shot', turn: turnRef.current, input: { dx: 0, dy: 0 }, timeout: true })
+        }
+      }
+      raf = requestAnimationFrame(loop)
+    }
+    raf = requestAnimationFrame(loop)
+    return () => cancelAnimationFrame(raf)
+  }, [engine, finishKick, transport])
+
+  // ---------- input ----------
+
+  const shootPointer = useRef<number | null>(null)
+  const keeperPointer = useRef<number | null>(null)
+
+  const keeperTargetFrom = (p: { x: number; y: number }) => ({
+    x: KEEPER_HOME.x + (p.x - KEEPER_HOME.x) * 0.85,
+    h: Math.max(0, Math.min(KEEPER_MAX_JUMP, (470 - p.y) * 0.32)),
+  })
+
+  const onPointerDown = (p: { x: number; y: number }, id: number) => {
+    sfx.unlock()
+    if (phase !== 'aim' && phase !== 'flight') return
+    if (role === 'shooter' && phase === 'aim' && !shotTimedOut.current) {
+      if (Math.hypot(p.x - BALL_START.x, p.y - BALL_START.y) < 70) {
+        shootPointer.current = id
+        engine.pull = { dx: BALL_START.x - p.x, dy: p.y - BALL_START.y }
+        haptic.light()
+      }
+    } else if (role === 'keeper') {
+      keeperPointer.current = id
+      engine.keeperTarget = keeperTargetFrom(p)
+    }
+  }
+  const onPointerMove = (p: { x: number; y: number }, id: number) => {
+    if (shootPointer.current === id && engine.pull) {
+      engine.pull = { dx: BALL_START.x - p.x, dy: p.y - BALL_START.y }
+    } else if (keeperPointer.current === id) {
+      engine.keeperTarget = keeperTargetFrom(p)
+    }
+  }
+  const onPointerUp = (p: { x: number; y: number }, id: number) => {
+    if (shootPointer.current === id) {
+      shootPointer.current = null
+      const input = { dx: BALL_START.x - p.x, dy: p.y - BALL_START.y }
+      engine.pull = null
+      if (phaseRef.current === 'aim' && roleRef.current === 'shooter' && isValidPull(input) && !shotTimedOut.current) {
+        transport.send({ t: 'shot', turn: turnRef.current, input })
+        launchShot(input)
+        haptic.heavy()
+      }
+    } else if (keeperPointer.current === id) {
+      keeperPointer.current = null
+      engine.keeperTarget = { x: engine.keeperTarget.x, h: 0 }
+    }
+  }
+
+  // keyboard support for keepers on desktop
+  useEffect(() => {
+    const keys = new Set<string>()
+    const apply = () => {
+      if (roleRef.current !== 'keeper') return
+      const t = engine.keeperTarget
+      let x = t.x
+      if (keys.has('ArrowLeft') || keys.has('a')) x = 0
+      else if (keys.has('ArrowRight') || keys.has('d')) x = 400
+      else x = engine.keeper.x
+      engine.keeperTarget = { x, h: keys.has('ArrowUp') || keys.has('w') || keys.has(' ') ? KEEPER_MAX_JUMP : 0 }
+    }
+    const down = (e: KeyboardEvent) => {
+      keys.add(e.key)
+      apply()
+    }
+    const up = (e: KeyboardEvent) => {
+      keys.delete(e.key)
+      apply()
+    }
+    window.addEventListener('keydown', down)
+    window.addEventListener('keyup', up)
+    return () => {
+      window.removeEventListener('keydown', down)
+      window.removeEventListener('keyup', up)
+    }
+  }, [engine])
+
+  const sendEmote = (e: string) => {
+    transport.send({ t: 'emote', e })
+    pushEmote(e, true)
+    haptic.light()
+  }
+
+  const requestRematch = () => {
+    sfx.tap()
+    transport.send({ t: 'rematch' })
+    rematchRef.current = { ...rematchRef.current, mine: true }
+    setRematch(rematchRef.current)
+    if (rematchRef.current.theirs && me === 0) hostRestart()
+  }
+
+  const names: [string, string] = me === 0 ? [myName, oppName] : [oppName, myName]
+  const keeperColor = role === 'keeper' ? COLORS.me : COLORS.them
+
+  return (
+    <div className="relative h-full w-full overflow-hidden bg-slate-950">
+      <Pitch
+        engine={engine}
+        role={role}
+        keeperColor={keeperColor}
+        showAnchorHint={role === 'shooter' && phase === 'aim'}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+      />
+      <Hud
+        engine={engine}
+        me={me}
+        opp={opp}
+        names={names}
+        match={match}
+        turn={turn}
+        phase={phase}
+        role={role}
+        banner={banner}
+        countdown={countdown}
+        ping={ping}
+        practice={transport.kind === 'bot'}
+        lastSpeed={lastSpeed}
+        emotes={emotes}
+        onEmote={sendEmote}
+        onExit={onExit}
+      />
+      {phase === 'handshake' && !disconnected && (
+        <div className="absolute inset-0 grid place-items-center bg-slate-950/70 backdrop-blur-sm">
+          <div className="animate-pulse font-display text-xl text-cyan-300">Warming up…</div>
+        </div>
+      )}
+      {phase === 'over' && match && (
+        <GameOver
+          match={match}
+          me={me}
+          names={names}
+          xp={xpGained}
+          rematch={rematch}
+          disconnected={disconnected}
+          onRematch={requestRematch}
+          onExit={onExit}
+        />
+      )}
+      {disconnected && phase !== 'over' && (
+        <div className="absolute inset-0 z-50 grid place-items-center bg-slate-950/85 p-6 backdrop-blur">
+          <div className="panel w-full max-w-xs p-6 text-center">
+            <div className="mb-2 text-4xl">📡</div>
+            <div className="font-display text-xl text-rose-300">Opponent left</div>
+            <p className="mt-2 text-sm text-slate-300">The connection to {oppName} was lost.</p>
+            <button className="btn-primary mt-5 w-full" onClick={onExit}>
+              Back to menu
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
