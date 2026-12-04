@@ -12,7 +12,9 @@ import {
   POST_W,
   VIEW_H,
   VIEW_W,
+  aimFromPull,
   ballAt,
+  computeShot,
   powerAt,
   type KeeperPos,
   type Shot,
@@ -390,12 +392,23 @@ function AimGuide({ pull, power }: { pull: { dx: number; dy: number }; power: nu
   const fingerX = BALL_START.x - ux * clamped
   const fingerY = BALL_START.y + uy * clamped
   const color = power < 0.6 ? '#4ade80' : power < 0.85 ? '#facc15' : '#f87171'
+  // dotted guideline: the path the ball will take (no target marker)
+  const aim = aimFromPull(pull.dx, pull.dy)
+  const preview = aim.valid ? computeShot({ x: aim.x, h: aim.h, p: 0.5 }) : null
+  const dots: React.ReactNode[] = []
+  if (preview) {
+    for (let i = 1; i <= 9; i++) {
+      const b = ballAt(preview, i / 10)
+      dots.push(<circle key={i} cx={b.x} cy={b.y} r={2.6 - i * 0.12} fill="#fde047" opacity={0.85 - i * 0.07} />)
+    }
+  }
   return (
     <g pointerEvents="none">
       {/* rubber band from the anchor to the finger */}
       <line x1={BALL_START.x - 15} y1={BALL_START.y} x2={fingerX} y2={fingerY} stroke="#fde047" strokeWidth="3" strokeLinecap="round" />
       <line x1={BALL_START.x + 15} y1={BALL_START.y} x2={fingerX} y2={fingerY} stroke="#fde047" strokeWidth="3" strokeLinecap="round" />
       <circle cx={fingerX} cy={fingerY} r="12" fill="#fde047" fillOpacity="0.25" stroke="#fde047" strokeWidth="2.5" />
+      {dots}
       {/* power meter ring around the ball (swings up and down while you hold) */}
       <circle cx={BALL_START.x} cy={BALL_START.y} r="25" fill="none" stroke="#0f172a" strokeOpacity="0.6" strokeWidth="7" />
       <circle
