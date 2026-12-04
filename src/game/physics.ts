@@ -31,7 +31,11 @@ export const MIN_SHOT_POWER = 0.15
 // ---- Keeper ----
 export const KEEPER_MIN_X = GOAL_LEFT + 12
 export const KEEPER_MAX_X = GOAL_RIGHT - 12
-export const KEEPER_SHUFFLE_SPEED = 115 // side-steps while not committed
+export const KEEPER_SPEED_X = 150 // following the finger, before committing to a dive
+export const KEEPER_SPEED_Y = 140
+export const KEEPER_MAX_JUMP = 34
+/** a sideways finger flick faster than this (units/s) locks in a dive */
+export const FLICK_SPEED = 700
 export const KEEPER_HEIGHT = 70
 export const KEEPER_HALF_W = 15
 export const DIVE_MS = 300 // explosive part of a dive
@@ -169,33 +173,36 @@ export function resolveShot(shot: Shot, keeper: KeeperPos): Outcome {
   return 'goal'
 }
 
-export interface KeeperInput {
-  left: boolean
-  right: boolean
-  up: boolean
+/** Where the keeper's finger wants him (before a dive is locked in). */
+export interface KeeperTarget {
+  x: number
+  h: number
 }
 
-/** Lock in: commit to a dive in the held direction (or a straight jump). */
-export function lockDive(k: KeeperPos, input: KeeperInput): KeeperPos {
+/** Lock in: commit to a dive (dir -1/1) or a straight jump (0). */
+export function lockDive(k: KeeperPos, dir: DiveDir, high: boolean): KeeperPos {
   if (k.dive !== null) return k
-  const dir: DiveDir = input.left && !input.right ? -1 : input.right && !input.left ? 1 : 0
-  return { ...k, dive: dir, high: input.up || dir === 0, diveT: 0 }
+  return { ...k, dive: dir, high: high || dir === 0, diveT: 0 }
 }
 
 /** Advance the keeper one frame. */
-export function stepKeeper(k: KeeperPos, input: KeeperInput, dtMs: number): KeeperPos {
+export function stepKeeper(k: KeeperPos, target: KeeperTarget, dtMs: number): KeeperPos {
   const dt = dtMs / 1000
   if (k.dive === null) {
-    const dir = (input.right ? 1 : 0) - (input.left ? 1 : 0)
-    const x = clamp(k.x + dir * KEEPER_SHUFFLE_SPEED * dt, KEEPER_MIN_X, KEEPER_MAX_X)
-    return { ...k, x, h: 0, vx: dir * KEEPER_SHUFFLE_SPEED }
+    const tx = clamp(target.x, KEEPER_MIN_X, KEEPER_MAX_X)
+    const th = clamp(target.h, 0, KEEPER_MAX_JUMP)
+    const dx = clamp(tx - k.x, -KEEPER_SPEED_X * dt, KEEPER_SPEED_X * dt)
+    const dh = clamp(th - k.h, -KEEPER_SPEED_Y * dt, KEEPER_SPEED_Y * dt)
+    return { ...k, x: k.x + dx, h: k.h + dh, vx: dt > 0 ? dx / dt : 0 }
   }
   const t = k.diveT + dtMs
   const moving = t < DIVE_MS && k.dive !== 0
   const vx = moving ? k.dive * DIVE_SPEED : 0
   const x = clamp(k.x + vx * dt, KEEPER_MIN_X - 30, KEEPER_MAX_X + 30)
   const peak = k.dive === 0 ? JUMP_PEAK : k.high ? DIVE_HIGH_PEAK : DIVE_LOW_PEAK
-  const h = t < DIVE_SETTLE_MS ? Math.sin((Math.PI * t) / DIVE_SETTLE_MS) * peak : 0
+  // a dive launched mid-jump keeps its height and falls back down
+  const falling = Math.max(0, k.h - KEEPER_SPEED_Y * 1.5 * dt)
+  const h = t < DIVE_SETTLE_MS ? Math.max(falling, Math.sin((Math.PI * t) / DIVE_SETTLE_MS) * peak) : falling
   return { ...k, x, h, vx, diveT: t }
 }
 

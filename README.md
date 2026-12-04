@@ -12,8 +12,8 @@ and shipped to Android and iOS with Capacitor.
 
 | Role | Controls |
 | --- | --- |
-| **Shooter** | Touch the ball (the anchor) and **pull back like a slingshot**. Pull sideways to aim left/right and further down to aim higher; a reticle on the goal shows the target. While you hold, a **power meter swings up and down**: release at the right moment. Harder shots are faster but can stray further (the reticle grows). 10-second shot clock. |
-| **Keeper** | Hold **◀ / ▶** to shuffle along the line. Hit **LOCK IN** to commit a dive in the direction you're holding (hold **▲ HIGH** for a high dive, or nothing to spring straight up). One dive per shot, and the shooter can see an early dive. Keyboard: arrows + space. |
+| **Shooter** | Touch the ball (the anchor) and **pull back like a slingshot**. Pull sideways to aim left/right and further down to aim higher. While you hold, a **power meter swings up and down**: release at the right moment. Harder shots are faster but can stray further. 10-second shot clock. |
+| **Keeper** | **Drag** anywhere to move the keeper, drag **up** to jump. **Flick** sideways to lock in a full-stretch dive (flick from high up for a high dive). One dive per shot, and the shooter can see an early dive. Keyboard: arrows + up, space to dive. |
 
 - 5 kicks each, alternating. The match ends early once one side can't catch up.
 - Level after 5? Sudden death: rounds continue until one player scores and the other doesn't.

@@ -12,11 +12,8 @@ import {
   POST_W,
   VIEW_H,
   VIEW_W,
-  aimFromPull,
   ballAt,
-  computeShot,
   powerAt,
-  spreadFor,
   type KeeperPos,
   type Shot,
 } from '../game/physics'
@@ -186,7 +183,7 @@ export function Pitch(props: Props) {
         <g pointerEvents="none">
           <circle cx={BALL_START.x} cy={BALL_START.y} r={30 + 6 * Math.sin(now / 200)} fill="none" stroke="#fde047" strokeWidth="2.5" strokeDasharray="6 6" opacity="0.9" />
           <text x={BALL_START.x} y={BALL_START.y - 44} textAnchor="middle" fill="#fde047" fontFamily="Bungee" fontSize="12">
-            PULL BACK TO AIM
+            PULL BACK &amp; RELEASE
           </text>
         </g>
       )}
@@ -392,35 +389,13 @@ function AimGuide({ pull, power }: { pull: { dx: number; dy: number }; power: nu
   const uy = pull.dy / len
   const fingerX = BALL_START.x - ux * clamped
   const fingerY = BALL_START.y + uy * clamped
-  const aim = aimFromPull(pull.dx, pull.dy)
   const color = power < 0.6 ? '#4ade80' : power < 0.85 ? '#facc15' : '#f87171'
-  const preview = aim.valid ? computeShot({ x: aim.x, h: aim.h, p: 0.5 }) : null
-  const onTarget = preview?.natural === 'in'
-  const rx = aim.x
-  const ry = GROUND_Y - aim.h
-  const spread = spreadFor(power) + BALL_R_GOAL
-  const dots: React.ReactNode[] = []
-  if (preview) {
-    for (let i = 1; i <= 9; i++) {
-      const b = ballAt(preview, i / 10)
-      dots.push(<circle key={i} cx={b.x} cy={b.y} r={2.6 - i * 0.12} fill="#fde047" opacity={0.85 - i * 0.07} />)
-    }
-  }
   return (
     <g pointerEvents="none">
       {/* rubber band from the anchor to the finger */}
       <line x1={BALL_START.x - 15} y1={BALL_START.y} x2={fingerX} y2={fingerY} stroke="#fde047" strokeWidth="3" strokeLinecap="round" />
       <line x1={BALL_START.x + 15} y1={BALL_START.y} x2={fingerX} y2={fingerY} stroke="#fde047" strokeWidth="3" strokeLinecap="round" />
       <circle cx={fingerX} cy={fingerY} r="12" fill="#fde047" fillOpacity="0.25" stroke="#fde047" strokeWidth="2.5" />
-      {dots}
-      {aim.valid && (
-        <g>
-          {/* target reticle: its size shows how much a shot this hard can stray */}
-          <circle cx={rx} cy={ry} r={spread} fill={onTarget ? '#4ade80' : '#f87171'} fillOpacity="0.15" stroke={onTarget ? '#4ade80' : '#f87171'} strokeWidth="2" strokeDasharray="4 3" />
-          <line x1={rx - 6} y1={ry} x2={rx + 6} y2={ry} stroke="#fff" strokeWidth="1.5" />
-          <line x1={rx} y1={ry - 6} x2={rx} y2={ry + 6} stroke="#fff" strokeWidth="1.5" />
-        </g>
-      )}
       {/* power meter ring around the ball (swings up and down while you hold) */}
       <circle cx={BALL_START.x} cy={BALL_START.y} r="25" fill="none" stroke="#0f172a" strokeOpacity="0.6" strokeWidth="7" />
       <circle

@@ -125,16 +125,15 @@ export class BotTransport extends TransportBase implements Transport {
     const guessHigh = shot.targetH + rand(-25, 25) > 55
     const react = rand(300, 500) * (1.5 - this.skill)
     let elapsed = 0
-    const none = { left: false, right: false, up: false }
     const tick = () => {
       if (this.closed) return
       elapsed += KEEPER_SEND_MS
       if (elapsed >= react && this.keeper.dive === null) {
         const d = guessX - this.keeper.x
         const dir = Math.abs(d) < 22 ? 0 : d < 0 ? -1 : 1
-        this.keeper = lockDive(this.keeper, { left: dir === -1, right: dir === 1, up: guessHigh })
+        this.keeper = lockDive(this.keeper, dir, guessHigh)
       }
-      this.keeper = stepKeeper(this.keeper, none, KEEPER_SEND_MS)
+      this.keeper = stepKeeper(this.keeper, { x: this.keeper.x, h: 0 }, KEEPER_SEND_MS)
       if (elapsed >= shot.duration) {
         const outcome = resolveShot(shot, this.keeper)
         this.emit({ t: 'result', turn, outcome, k: this.keeper })
