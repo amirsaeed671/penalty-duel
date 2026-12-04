@@ -19,9 +19,9 @@ import {
   type Outcome,
   type ShotInput,
 } from '../game/physics'
-import { applyKick, isSuddenDeath, newMatch, shooterForTurn, type MatchState } from '../game/match'
+import { applyKick, isSuddenDeath, matchupFor, newMatch, playerStats, type MatchState } from '../game/match'
 import { COUNTDOWN_MS, KEEPER_SEND_MS, OUTCOME_MS } from '../game/timing'
-import { PROTOCOL_VERSION, type Msg, type Transport } from '../net/protocol'
+import { randomFirst, type Msg, type Player, type Transport } from '../net/protocol'
 import { sfx } from '../lib/sound'
 import { haptic } from '../lib/haptics'
 
@@ -34,29 +34,40 @@ export interface Banner {
   tone: 'good' | 'bad' | 'neutral'
 }
 
+export interface MatchStart {
+  first: 0 | 1
+  match: number
+  players: Player[]
+}
+
 interface Props {
   transport: Transport
-  me: 0 | 1
-  myName: string
+  mySeat: number
+  start: MatchStart
   onExit(): void
   onMatchEnd(r: { won: boolean; goals: number; saves: number; practice: boolean }): number
 }
 
+/** Colours from the local player's point of view. */
 export const COLORS = { me: '#22d3ee', them: '#fb7185' }
 
-export function Game({ transport, me, myName, onExit, onMatchEnd }: Props) {
+export type Role = 'shooter' | 'keeper' | 'none'
+
+export function Game({ transport, mySeat, start, onExit, onMatchEnd }: Props) {
   const engine = useMemo(createEngine, [])
   const [phase, setPhase] = useState<Phase>('handshake')
   const [match, setMatch] = useState<MatchState | null>(null)
   const [turn, setTurn] = useState(0)
-  const [oppName, setOppName] = useState('…')
+  const [players, setPlayers] = useState<Player[]>(start.players)
   const [banner, setBanner] = useState<Banner | null>(null)
   const [countdown, setCountdown] = useState(0)
   const [ping, setPing] = useState<number | null>(null)
-  const [emotes, setEmotes] = useState<{ id: number; e: string; mine: boolean }[]>([])
-  const [disconnected, setDisconnected] = useState(false)
-  const [rematch, setRematch] = useState({ mine: false, theirs: false })
-  const rematchRef = useRef(rematch)
+  const [emotes, setEmotes] = useState<{ id: number; e: string; mine: boolean; name: string }[]>([])
+  const [disconnected, setDisconnected] = useState<string | null>(null)
+  const [rematchSeats, setRematchSeats] = useState<number[]>([])
+  const rematchRef = useRef<number[]>([])
+  const playersRef = useRef(players)
+  playersRef.current = players
   const [xpGained, setXpGained] = useState(0)
   const [lastSpeed, setLastSpeed] = useState<number | null>(null)
 
@@ -68,15 +79,22 @@ export function Game({ transport, me, myName, onExit, onMatchEnd }: Props) {
   const pendingResult = useRef<Extract<Msg, { t: 'result' }> | null>(null)
   const resolvedTurn = useRef(-1)
   const timers = useRef(new Set<ReturnType<typeof setTimeout>>())
-  const matchNo = useRef(0)
+  const matchNo = useRef(start.match)
   const shotTimedOut = useRef(false)
   phaseRef.current = phase
   matchRef.current = match
   turnRef.current = turn
 
-  const opp = (1 - me) as 0 | 1
-  const shooter = match ? shooterForTurn(match, turn) : null
-  const role: 'shooter' | 'keeper' | 'none' = shooter === null ? 'none' : shooter === me ? 'shooter' : 'keeper'
+  const meP = players.find((p) => p.seat === mySeat)
+  const myTeam: 0 | 1 = meP?.team ?? 0
+  const oppTeam = (1 - myTeam) as 0 | 1
+  const nameOf = (seat: number) => playersRef.current.find((p) => p.seat === seat)?.name ?? 'Player'
+  const matchup = match ? matchupFor(match, players, turn) : null
+  const roleFor = (m: MatchState, t: number): Role => {
+    const mu = matchupFor(m, playersRef.current, t)
+    return mu.shooter.seat === mySeat ? 'shooter' : mu.keeper.seat === mySeat ? 'keeper' : 'none'
+  }
+  const role: Role = match ? roleFor(match, turn) : 'none'
   const roleRef = useRef(role)
   roleRef.current = role
 
@@ -105,9 +123,13 @@ export function Game({ transport, me, myName, onExit, onMatchEnd }: Props) {
       turnRef.current = t
       setPhase('aim')
       phaseRef.current = 'aim'
-      const iShoot = shooterForTurn(m, t) === me
+      const r = roleFor(m, t)
+      roleRef.current = r
+      const mu = matchupFor(m, playersRef.current, t)
       if (t === 10 && isSuddenDeath(m)) showBanner('SUDDEN DEATH', 'neutral', 'Next miss could be fatal')
-      else showBanner(iShoot ? 'YOUR SHOT' : 'SAVE IT!', 'neutral', iShoot ? 'Pull back, release to shoot' : 'Drag to move · flick to dive')
+      else if (r === 'shooter') showBanner('YOUR SHOT', 'neutral', 'Pull back, release to shoot')
+      else if (r === 'keeper') showBanner('SAVE IT!', 'neutral', 'Drag to move · flick to dive')
+      else showBanner(mu.team === myTeam ? 'TEAMMATE UP' : 'WATCH OUT', 'neutral', `${mu.shooter.name} ⚽ vs 🧤 ${mu.keeper.name}`)
       sfx.whistle()
       const pending = pendingShot.current
       if (pending && pending.t === 'shot' && pending.turn === t) {
@@ -115,7 +137,7 @@ export function Game({ transport, me, myName, onExit, onMatchEnd }: Props) {
         receiveShot(pending)
       }
     },
-    [engine, me, showBanner],
+    [engine, mySeat, myTeam, showBanner],
   )
 
   const finishKick = useCallback(
@@ -123,8 +145,9 @@ export function Game({ transport, me, myName, onExit, onMatchEnd }: Props) {
       const m = matchRef.current
       if (!m || resolvedTurn.current >= t) return
       resolvedTurn.current = t
-      const kickShooter = shooterForTurn(m, t)
-      const next = applyKick(m, { turn: t, shooter: kickShooter, outcome, speedKmh })
+      const mu = matchupFor(m, playersRef.current, t)
+      const kickShooter = mu.team
+      const next = applyKick(m, { turn: t, shooter: kickShooter, outcome, speedKmh, shooterSeat: mu.shooter.seat, keeperSeat: mu.keeper.seat })
       matchRef.current = next
       setMatch(next)
       engine.outcome = outcome
@@ -132,7 +155,7 @@ export function Game({ transport, me, myName, onExit, onMatchEnd }: Props) {
       setPhase('outcome')
       phaseRef.current = 'outcome'
 
-      const iShot = kickShooter === me
+      const iShot = kickShooter === myTeam
       const goodForMe = iShot ? outcome === 'goal' : outcome !== 'goal'
       const text = timedOut ? 'TIME UP!' : { goal: 'GOAL!', save: 'SAVED!', wide: 'WIDE!', over: 'OVER!', post: 'POST!' }[outcome]
       const sub = outcome === 'goal' ? (iShot ? 'Top bins!' : 'Beaten…') : outcome === 'save' ? (iShot ? 'Denied by the keeper' : 'What a stop!') : iShot ? 'Missed the target' : 'Let off the hook'
@@ -148,17 +171,16 @@ export function Game({ transport, me, myName, onExit, onMatchEnd }: Props) {
         if (next.winner !== null) {
           setPhase('over')
           phaseRef.current = 'over'
-          const won = next.winner === me
+          const won = next.winner === myTeam
           won ? sfx.win() : sfx.lose()
-          const goals = next.kicks.filter((k) => k.shooter === me && k.outcome === 'goal').length
-          const saves = next.kicks.filter((k) => k.shooter !== me && k.outcome === 'save').length
-          setXpGained(onMatchEnd({ won, goals, saves, practice: transport.kind === 'bot' }))
+          const mine = playerStats(next, mySeat)
+          setXpGained(onMatchEnd({ won, goals: mine.goals, saves: mine.saves, practice: transport.kind === 'bot' }))
         } else {
           beginTurn(t + 1)
         }
       })
     },
-    [beginTurn, engine, later, me, onMatchEnd, showBanner, transport.kind],
+    [beginTurn, engine, later, mySeat, myTeam, onMatchEnd, showBanner, transport.kind],
   )
 
   const launchShot = useCallback(
@@ -181,9 +203,17 @@ export function Game({ transport, me, myName, onExit, onMatchEnd }: Props) {
         if (msg.turn >= turnRef.current) pendingShot.current = msg
         return
       }
+      const iKeep = roleRef.current === 'keeper'
       if (msg.timeout) {
-        transport.send({ t: 'result', turn: msg.turn, outcome: 'wide', k: engine.keeper })
-        finishKick(msg.turn, 'wide', 0, true)
+        if (iKeep) {
+          transport.send({ t: 'result', turn: msg.turn, outcome: 'wide', k: engine.keeper })
+          finishKick(msg.turn, 'wide', 0, true)
+        } else {
+          // spectators wait for the keeper's verdict
+          shotTimedOut.current = true
+          setPhase('flight')
+          phaseRef.current = 'flight'
+        }
         return
       }
       launchShot(msg.input)
@@ -194,7 +224,7 @@ export function Game({ transport, me, myName, onExit, onMatchEnd }: Props) {
   /** Shooter side: the keeper told us how it ended. */
   const receiveResult = useCallback(
     (msg: Extract<Msg, { t: 'result' }>) => {
-      if (msg.turn !== turnRef.current) return
+      if (msg.turn !== turnRef.current || roleRef.current === 'keeper') return
       engine.remoteKeeper = msg.k
       engine.remoteAt = performance.now()
       engine.keeper = msg.k
@@ -216,8 +246,10 @@ export function Game({ transport, me, myName, onExit, onMatchEnd }: Props) {
   )
 
   const startMatch = useCallback(
-    (first: 0 | 1) => {
+    (first: 0 | 1, roster: Player[]) => {
       timers.current.forEach(clearTimeout)
+      playersRef.current = roster
+      setPlayers(roster)
       timers.current.clear()
       const m = newMatch(first)
       matchRef.current = m
@@ -226,8 +258,8 @@ export function Game({ transport, me, myName, onExit, onMatchEnd }: Props) {
       pendingShot.current = null
       setTurn(0)
       turnRef.current = 0
-      rematchRef.current = { mine: false, theirs: false }
-      setRematch(rematchRef.current)
+      rematchRef.current = []
+      setRematchSeats([])
       setXpGained(0)
       resetForTurn(engine, performance.now())
       setPhase('countdown')
@@ -251,79 +283,90 @@ export function Game({ transport, me, myName, onExit, onMatchEnd }: Props) {
 
   const handlers = useRef<(m: Msg) => void>(() => {})
   handlers.current = (msg: Msg) => {
+    const m = matchRef.current
+    const mu = m ? matchupFor(m, playersRef.current, turnRef.current) : null
     switch (msg.t) {
-      case 'hello':
-        setOppName(msg.name.slice(0, 16) || 'Opponent')
-        if (me === 0 && !matchRef.current) {
-          const first = (Math.random() < 0.5 ? 0 : 1) as 0 | 1
-          matchNo.current++
-          transport.send({ t: 'start', first, match: matchNo.current })
-          startMatch(first)
+      case 'start':
+        if (mySeat !== 0) {
+          matchNo.current = msg.match
+          startMatch(msg.first, msg.players)
         }
         break
-      case 'start':
-        if (me === 1) startMatch(msg.first)
-        break
       case 'kp':
-        if (msg.turn === turnRef.current && msg.seq > engine.remoteSeq && roleRef.current === 'shooter') {
+        if (
+          msg.turn === turnRef.current &&
+          msg.seq > engine.remoteSeq &&
+          roleRef.current !== 'keeper' &&
+          (msg.from === undefined || msg.from === mu?.keeper.seat)
+        ) {
           engine.remoteSeq = msg.seq
           engine.remoteKeeper = msg.k
           engine.remoteAt = performance.now()
         }
         break
       case 'shot':
-        receiveShot(msg)
+        if (msg.from === undefined || msg.from === matchupFor(m ?? newMatch(0), playersRef.current, msg.turn).shooter.seat) receiveShot(msg)
         break
       case 'result':
         receiveResult(msg)
         break
       case 'emote':
-        pushEmote(msg.e, false)
+        pushEmote(msg.e, false, nameOf(msg.from ?? -1))
         break
       case 'rematch':
-        rematchRef.current = { ...rematchRef.current, theirs: true }
-        setRematch(rematchRef.current)
-        if (rematchRef.current.mine && me === 0) hostRestart()
+        addRematch(msg.from ?? -1)
+        break
+      case 'left':
+        setDisconnected(`${nameOf(msg.seat)} left the match`)
         break
       case 'ping':
-        transport.send({ t: 'pong', ts: msg.ts })
+        transport.send({ t: 'pong', ts: msg.ts, to: msg.from })
         break
       case 'pong':
-        setPing(Math.round(performance.now() - msg.ts))
+        if (msg.to === undefined || msg.to === mySeat) setPing(Math.round(performance.now() - msg.ts))
         break
       case 'bye':
-        setDisconnected(true)
+        if (!msg.from) setDisconnected(transport.kind === 'bot' ? 'Opponent left' : 'The host closed the room')
         break
     }
   }
 
   const hostRestart = () => {
-    const first = (Math.random() < 0.5 ? 0 : 1) as 0 | 1
+    const first = randomFirst()
     matchNo.current++
-    transport.send({ t: 'start', first, match: matchNo.current })
-    startMatch(first)
+    transport.send({ t: 'start', first, match: matchNo.current, players: playersRef.current })
+    startMatch(first, playersRef.current)
+  }
+
+  const addRematch = (seat: number) => {
+    if (rematchRef.current.includes(seat)) return
+    rematchRef.current = [...rematchRef.current, seat]
+    setRematchSeats(rematchRef.current)
+    if (mySeat === 0 && playersRef.current.every((p) => rematchRef.current.includes(p.seat))) hostRestart()
   }
 
   const emoteId = useRef(0)
-  const pushEmote = (e: string, mine: boolean) => {
+  const pushEmote = (e: string, mine: boolean, name: string) => {
     const id = ++emoteId.current
-    setEmotes((list) => [...list.slice(-4), { id, e, mine }])
+    setEmotes((list) => [...list.slice(-4), { id, e, mine, name }])
     later(2200, () => setEmotes((list) => list.filter((x) => x.id !== id)))
   }
 
   useEffect(() => {
     const off = transport.onMessage((m) => handlers.current(m))
-    const offClose = transport.onClose(() => setDisconnected(true))
-    transport.send({ t: 'hello', name: myName, v: PROTOCOL_VERSION })
+    const offClose = transport.onClose(() => setDisconnected((d) => d ?? 'Connection lost'))
     const pinger = setInterval(() => transport.send({ t: 'ping', ts: performance.now() }), 2000)
     const allTimers = timers.current
+    startMatch(start.first, start.players)
     return () => {
       off()
       offClose()
       clearInterval(pinger)
       allTimers.forEach(clearTimeout)
     }
-  }, [transport, myName])
+    // the match starts once, when the screen mounts
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [transport])
 
   // ---------- realtime loop: keeper physics, streaming, shot resolution, shot clock ----------
 
@@ -368,7 +411,7 @@ export function Game({ transport, me, myName, onExit, onMatchEnd }: Props) {
           transport.send({ t: 'result', turn: turnRef.current, outcome, k: engine.keeper })
           finishKick(turnRef.current, outcome, engine.shot.speedKmh)
         }
-      } else if (r === 'shooter' && active) {
+      } else if (active) {
         // Dead-reckon the remote keeper: a locked-in dive is deterministic, so
         // play it forward from the last packet, then smooth out small corrections.
         const remote = engine.remoteKeeper
@@ -505,20 +548,22 @@ export function Game({ transport, me, myName, onExit, onMatchEnd }: Props) {
 
   const sendEmote = (e: string) => {
     transport.send({ t: 'emote', e })
-    pushEmote(e, true)
+    pushEmote(e, true, 'YOU')
     haptic.light()
   }
 
   const requestRematch = () => {
     sfx.tap()
     transport.send({ t: 'rematch' })
-    rematchRef.current = { ...rematchRef.current, mine: true }
-    setRematch(rematchRef.current)
-    if (rematchRef.current.theirs && me === 0) hostRestart()
+    addRematch(mySeat)
   }
 
-  const names: [string, string] = me === 0 ? [myName, oppName] : [oppName, myName]
-  const keeperColor = role === 'keeper' ? COLORS.me : COLORS.them
+  const teamName = (team: 0 | 1) => {
+    const members = players.filter((p) => p.team === team).sort((a, b) => a.seat - b.seat)
+    return members.map((p) => (p.seat === mySeat && members.length > 1 ? 'You' : p.name)).join(' & ') || '…'
+  }
+  const names: [string, string] = [teamName(0), teamName(1)]
+  const keeperColor = matchup && matchup.keeper.team === myTeam ? COLORS.me : COLORS.them
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-slate-950">
@@ -533,9 +578,11 @@ export function Game({ transport, me, myName, onExit, onMatchEnd }: Props) {
       />
       <Hud
         engine={engine}
-        me={me}
-        opp={opp}
+        me={myTeam}
+        opp={oppTeam}
         names={names}
+        matchup={matchup ? { shooter: matchup.shooter.seat === mySeat ? 'You' : matchup.shooter.name, keeper: matchup.keeper.seat === mySeat ? 'You' : matchup.keeper.name, team: matchup.team } : null}
+        teamMode={players.length > 2}
         match={match}
         turn={turn}
         phase={phase}
@@ -557,11 +604,13 @@ export function Game({ transport, me, myName, onExit, onMatchEnd }: Props) {
       {phase === 'over' && match && (
         <GameOver
           match={match}
-          me={me}
+          myTeam={myTeam}
+          mySeat={mySeat}
+          players={players}
           names={names}
           xp={xpGained}
-          rematch={rematch}
-          disconnected={disconnected}
+          rematchSeats={rematchSeats}
+          disconnected={!!disconnected}
           onRematch={requestRematch}
           onExit={onExit}
         />
@@ -570,8 +619,8 @@ export function Game({ transport, me, myName, onExit, onMatchEnd }: Props) {
         <div className="absolute inset-0 z-50 grid place-items-center bg-slate-950/85 p-6 backdrop-blur">
           <div className="panel w-full max-w-xs p-6 text-center">
             <div className="mb-2 text-4xl">📡</div>
-            <div className="font-display text-xl text-rose-300">Opponent left</div>
-            <p className="mt-2 text-sm text-slate-300">The connection to {oppName} was lost.</p>
+            <div className="font-display text-xl text-rose-300">Match ended</div>
+            <p className="mt-2 text-sm text-slate-300">{disconnected}.</p>
             <button className="btn-primary mt-5 w-full" onClick={onExit}>
               Back to menu
             </button>

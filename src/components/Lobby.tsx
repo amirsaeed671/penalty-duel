@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import { Capacitor } from '@capacitor/core'
 import { CODE_LENGTH, createRoom, joinRoom, normalizeCode, type HostedRoom } from '../net/peer'
-import type { Transport } from '../net/protocol'
+import { MAX_PLAYERS, PROTOCOL_VERSION, randomFirst, type Player, type Transport } from '../net/protocol'
+import type { MatchStart } from './Game'
 import { Logo } from './Logo'
 import { sfx } from '../lib/sound'
 import { haptic } from '../lib/haptics'
 
 interface Props {
+  name: string
   onBack(): void
-  onConnected(t: Transport): void
+  onStart(t: Transport, mySeat: number, start: MatchStart): void
 }
 
 function errorText(e: unknown) {
@@ -34,37 +36,79 @@ function Shell({ title, onBack, children }: { title: string; onBack(): void; chi
   )
 }
 
-export function HostLobby({ onBack, onConnected }: Props) {
+export function HostLobby({ name, onBack, onStart }: Props) {
   const [room, setRoom] = useState<HostedRoom | null>(null)
+  const [players, setPlayers] = useState<Player[]>([])
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   const [attempt, setAttempt] = useState(0)
-  const connected = useRef(false)
+  const started = useRef(false)
+  const playersRef = useRef(players)
+  playersRef.current = players
 
   useEffect(() => {
     let cancelled = false
     let hosted: HostedRoom | null = null
+    let unsub = () => {}
     setError(null)
     setRoom(null)
+    const me: Player = { seat: 0, name, team: 0 }
+    setPlayers([me])
+    const publish = (next: Player[]) => {
+      playersRef.current = next
+      setPlayers(next)
+      // Address each guest so they learn their own seat from `to`.
+      for (const p of next) if (p.seat !== 0) hosted?.hub.send({ t: 'lobby', players: next, to: p.seat })
+    }
     createRoom()
       .then((r) => {
         hosted = r
-        if (cancelled) return r.cancel()
+        if (cancelled) return r.hub.close()
         setRoom(r)
-        return r.guest.then((t) => {
-          if (cancelled) return t.close()
-          connected.current = true
-          sfx.whistle()
-          haptic.success()
-          onConnected(t)
+        unsub = r.hub.onMessage((msg) => {
+          const cur = playersRef.current
+          if (msg.t === 'hello' && msg.from !== undefined) {
+            if (msg.v !== PROTOCOL_VERSION) return r.hub.kick(msg.from)
+            const count = (t: 0 | 1) => cur.filter((p) => p.team === t).length
+            const team: 0 | 1 = count(1) < count(0) ? 1 : 0
+            const joined: Player = { seat: msg.from, name: (msg.name || 'Player').slice(0, 16), team }
+            publish([...cur.filter((p) => p.seat !== msg.from), joined].sort((a, b) => a.seat - b.seat))
+            sfx.whistle()
+            haptic.success()
+          } else if (msg.t === 'left') {
+            publish(cur.filter((p) => p.seat !== msg.seat))
+          }
         })
       })
       .catch((e) => !cancelled && setError(errorText(e)))
     return () => {
       cancelled = true
-      if (!connected.current) hosted?.cancel()
+      unsub()
+      if (!started.current) hosted?.hub.close()
     }
-  }, [attempt, onConnected])
+  }, [attempt, name])
+
+  const team = (t: 0 | 1) => players.filter((p) => p.team === t)
+  const canStart = team(0).length > 0 && team(1).length > 0
+
+  const switchTeam = (seat: number) => {
+    if (!room) return
+    sfx.tap()
+    const next = players.map((p) => (p.seat === seat ? { ...p, team: (1 - p.team) as 0 | 1 } : p))
+    playersRef.current = next
+    setPlayers(next)
+    for (const p of next) if (p.seat !== 0) room.hub.send({ t: 'lobby', players: next, to: p.seat })
+  }
+
+  const start = () => {
+    if (!room || !canStart) return
+    started.current = true
+    room.hub.locked = true
+    const s: MatchStart = { first: randomFirst(), match: 1, players }
+    room.hub.send({ t: 'start', ...s })
+    sfx.whistle()
+    onStart(room.hub, 0, s)
+  }
 
   const share = async () => {
     if (!room) return
@@ -120,35 +164,75 @@ export function HostLobby({ onBack, onConnected }: Props) {
             ))}
           </button>
           <div className="mt-2 h-4 text-xs font-bold text-emerald-300">{copied ? 'Copied!' : 'Tap code to copy'}</div>
-          <button className="btn-primary mt-5 w-full" onClick={share}>
+          <button className="btn-secondary mt-3 w-full" onClick={share}>
             📤 Share code
           </button>
-          <div className="panel mt-8 flex w-full items-center gap-4 p-4">
-            <div className="relative grid size-12 place-items-center">
-              <span className="absolute inset-0 animate-ping rounded-full bg-cyan-400/30" />
-              <span className="relative size-4 rounded-full bg-cyan-300" />
-            </div>
-            <div>
-              <div className="font-display text-sm">Waiting for opponent…</div>
-              <div className="text-xs text-slate-400">Keep this screen open. You'll kick off automatically.</div>
-            </div>
-          </div>
+
+          <Roster players={players} mySeat={0} onSwitch={switchTeam} />
+
+          <button className="btn-primary mt-4 w-full" disabled={!canStart} onClick={start} data-testid="start-match">
+            {!canStart
+              ? players.length < 2
+                ? 'Waiting for players…'
+                : 'Both teams need a player'
+              : `⚽ Kick off ${team(0).length}v${team(1).length}`}
+          </button>
+          <p className="mt-2 text-center text-[11px] text-slate-400">
+            Up to {MAX_PLAYERS} players. Tap a guest to move them to the other team.
+          </p>
         </div>
       )}
     </Shell>
   )
 }
 
-export function JoinLobby({ onBack, onConnected, initialCode = '' }: Props & { initialCode?: string }) {
+function Roster({ players, mySeat, onSwitch }: { players: Player[]; mySeat: number; onSwitch?: (seat: number) => void }) {
+  const myTeam = players.find((p) => p.seat === mySeat)?.team ?? 0
+  return (
+    <div className="mt-6 grid w-full grid-cols-2 gap-3">
+      {([0, 1] as const).map((t) => {
+        const members = players.filter((p) => p.team === t)
+        const color = t === myTeam ? 'border-cyan-300/50 text-cyan-200' : 'border-rose-400/50 text-rose-200'
+        return (
+          <div key={t} className={`panel border p-3 ${color}`}>
+            <div className="text-[10px] font-bold tracking-[0.25em] text-slate-400">TEAM {t === 0 ? 'A' : 'B'}</div>
+            <div className="mt-2 flex min-h-[4.5rem] flex-col gap-1.5">
+              {members.map((p) => (
+                <button
+                  key={p.seat}
+                  disabled={!onSwitch || p.seat === 0}
+                  onClick={() => onSwitch?.(p.seat)}
+                  className="flex items-center gap-1.5 truncate rounded-lg bg-white/5 px-2 py-1.5 text-left text-sm font-bold text-white enabled:active:scale-95"
+                >
+                  <span>{p.seat === 0 ? '👑' : '⚽'}</span>
+                  <span className="truncate">{p.name}</span>
+                  {p.seat === mySeat && <span className="text-[9px] text-slate-400">YOU</span>}
+                  {onSwitch && p.seat !== 0 && <span className="ml-auto text-xs text-slate-400">⇄</span>}
+                </button>
+              ))}
+              {members.length < 2 && <div className="rounded-lg border border-dashed border-white/15 px-2 py-1.5 text-xs text-slate-500">open slot</div>}
+            </div>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+export function JoinLobby({ name, onBack, onStart, initialCode = '' }: Props & { initialCode?: string }) {
   const [code, setCode] = useState(normalizeCode(initialCode))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [joined, setJoined] = useState<{ t: Transport; players: Player[]; seat: number } | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const alive = useRef(true)
+  const transportRef = useRef<Transport | null>(null)
+  const started = useRef(false)
   useEffect(() => {
     alive.current = true
     return () => {
       alive.current = false
+      if (!started.current) transportRef.current?.close()
     }
   }, [])
 
@@ -160,15 +244,68 @@ export function JoinLobby({ onBack, onConnected, initialCode = '' }: Props & { i
     try {
       const t = await joinRoom(code)
       if (!alive.current) return t.close()
+      transportRef.current = t
+      let seat = -1
+      const unsubs: (() => void)[] = []
+      const fail = (text: string) => {
+        unsubs.forEach((u) => u())
+        transportRef.current = null
+        t.close()
+        if (!alive.current) return
+        setJoined(null)
+        setBusy(false)
+        setError(text)
+        haptic.error()
+      }
+      unsubs.push(
+        t.onMessage((msg) => {
+          if (msg.t === 'lobby') {
+            if (msg.to !== undefined) seat = msg.to
+            if (seat < 0) return
+            setJoined({ t, players: msg.players, seat })
+          } else if (msg.t === 'full') {
+            fail('That room is full or the match has already started.')
+          } else if (msg.t === 'bye' && !msg.from) {
+            fail('The host closed the room.')
+          } else if (msg.t === 'start' && seat >= 0) {
+            started.current = true
+            unsubs.forEach((u) => u())
+            sfx.whistle()
+            haptic.success()
+            onStart(t, seat, { first: msg.first, match: msg.match, players: msg.players })
+          }
+        }),
+        t.onClose(() => !started.current && fail('Lost connection to the room.')),
+      )
+      t.send({ t: 'hello', name, v: PROTOCOL_VERSION })
       sfx.whistle()
-      haptic.success()
-      onConnected(t)
     } catch (e) {
       if (!alive.current) return
       setError(errorText(e))
       haptic.error()
       setBusy(false)
     }
+  }
+
+  if (joined) {
+    return (
+      <Shell title="In the Room" onBack={onBack}>
+        <div className="flex w-full max-w-sm flex-col items-center">
+          <div className="text-xs font-bold tracking-[0.3em] text-slate-400">ROOM {code}</div>
+          <Roster players={joined.players} mySeat={joined.seat} />
+          <div className="panel mt-6 flex w-full items-center gap-4 p-4">
+            <div className="relative grid size-12 place-items-center">
+              <span className="absolute inset-0 animate-ping rounded-full bg-cyan-400/30" />
+              <span className="relative size-4 rounded-full bg-cyan-300" />
+            </div>
+            <div>
+              <div className="font-display text-sm">Waiting for the host…</div>
+              <div className="text-xs text-slate-400">The host picks the teams and kicks off.</div>
+            </div>
+          </div>
+        </div>
+      </Shell>
+    )
   }
 
   return (
@@ -198,9 +335,9 @@ export function JoinLobby({ onBack, onConnected, initialCode = '' }: Props & { i
         </div>
         <div className="mt-3 h-10 text-center text-sm text-rose-300">{error}</div>
         <button className="btn-primary w-full" disabled={code.length !== CODE_LENGTH || busy} onClick={join}>
-          {busy ? 'Connecting…' : '⚽ Join Duel'}
+          {busy ? 'Connecting…' : '⚽ Join Room'}
         </button>
-        <p className="mt-6 text-center text-xs text-slate-400">Ask your friend for the 5-character code shown on their screen.</p>
+        <p className="mt-6 text-center text-xs text-slate-400">Ask the host for the 5-character code shown on their screen.</p>
       </div>
     </Shell>
   )

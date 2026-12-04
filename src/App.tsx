@@ -1,16 +1,16 @@
 import { useCallback, useRef, useState } from 'react'
 import { Home } from './components/Home'
 import { HostLobby, JoinLobby } from './components/Lobby'
-import { Game } from './components/Game'
-import { BotTransport } from './net/bot'
-import type { Transport } from './net/protocol'
+import { Game, type MatchStart } from './components/Game'
+import { BOT_NAME, BotTransport } from './net/bot'
+import { randomFirst, type Transport } from './net/protocol'
 import { loadProfile, randomName, recordMatch, saveProfile, type Profile } from './lib/profile'
 
 type Screen =
   | { name: 'home' }
   | { name: 'host' }
   | { name: 'join'; code?: string }
-  | { name: 'game'; transport: Transport; me: 0 | 1 }
+  | { name: 'game'; transport: Transport; mySeat: number; start: MatchStart }
 
 function initialScreen(): Screen {
   const code = new URLSearchParams(location.search).get('room')
@@ -44,8 +44,11 @@ export default function App() {
     setScreen({ name: 'home' })
   }, [])
 
-  const onHostConnected = useCallback((t: Transport) => setScreen({ name: 'game', transport: t, me: 0 }), [])
-  const onGuestConnected = useCallback((t: Transport) => setScreen({ name: 'game', transport: t, me: 1 }), [])
+  const onStart = useCallback(
+    (transport: Transport, mySeat: number, start: MatchStart) => setScreen({ name: 'game', transport, mySeat, start }),
+    [],
+  )
+  const myName = profile.name.trim() || 'Player'
 
   const onMatchEnd = useCallback((r: { won: boolean; goals: number; saves: number; practice: boolean }) => {
     const { profile: next, xp } = recordMatch(profileRef.current, r)
@@ -70,17 +73,27 @@ export default function App() {
           }}
           onPractice={() => {
             ensureName()
-            setScreen({ name: 'game', transport: new BotTransport(), me: 0 })
+            const bot = new BotTransport()
+            const start: MatchStart = {
+              first: randomFirst(),
+              match: 1,
+              players: [
+                { seat: 0, name: profileRef.current.name.trim() || 'Player', team: 0 },
+                { seat: 1, name: BOT_NAME, team: 1 },
+              ],
+            }
+            bot.send({ t: 'start', ...start })
+            onStart(bot, 0, start)
           }}
         />
       )}
-      {screen.name === 'host' && <HostLobby onBack={goHome} onConnected={onHostConnected} />}
-      {screen.name === 'join' && <JoinLobby initialCode={screen.code} onBack={goHome} onConnected={onGuestConnected} />}
+      {screen.name === 'host' && <HostLobby name={myName} onBack={goHome} onStart={onStart} />}
+      {screen.name === 'join' && <JoinLobby name={myName} initialCode={screen.code} onBack={goHome} onStart={onStart} />}
       {screen.name === 'game' && (
         <Game
           transport={screen.transport}
-          me={screen.me}
-          myName={profile.name.trim() || 'Player'}
+          mySeat={screen.mySeat}
+          start={screen.start}
           onExit={goHome}
           onMatchEnd={onMatchEnd}
         />
